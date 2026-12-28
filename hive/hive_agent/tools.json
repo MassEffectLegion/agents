@@ -1,0 +1,1974 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "read_local_file_chunked",
+      "description": "Прочитать локальный текстовый файл ЧАНКАМИ (лимит 8000 символов). Для продолжения использовать next_line/next_char из ответа. Только внутри workdirs. Бинарные файлы — отказ.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "путь к файлу (абсолютный внутри workdir или относительный от первого workdir)"
+          },
+          "start_line": {
+            "type": "integer",
+            "description": "стартовая строка, 1-based (default 1)"
+          },
+          "start_char": {
+            "type": "integer",
+            "description": "смещение в символах внутри start_line (default 0)"
+          },
+          "end_line": {
+            "type": "integer",
+            "description": "последняя строка включительно; 0 = до конца (default 0)"
+          },
+          "max_chars": {
+            "type": "integer",
+            "description": "лимит символов, 500..8000 (default 8000)"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "write_local_file",
+      "description": "Записать текстовый файл (UTF-8) целиком или дописать. Промежуточные каталоги создаются. Только внутри workdirs; запрет служебных путей. Большие файлы — частями: write затем append.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "путь к файлу"
+          },
+          "content": {
+            "type": "string",
+            "description": "текст (<=20000 символов за вызов)"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "write",
+              "append"
+            ],
+            "description": "write=перезаписать (default), append=дописать"
+          }
+        },
+        "required": [
+          "path",
+          "content"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "list_files_in_directory",
+      "description": "Список файлов/подкаталогов с размерами и mtime. Рекурсия, glob-фильтр, пагинация. Только внутри workdirs.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "каталог (пусто = первый workdir)"
+          },
+          "recursive": {
+            "type": "boolean",
+            "description": "обходить подкаталоги (default false)"
+          },
+          "pattern": {
+            "type": "string",
+            "description": "glob-фильтр имени (default '*')"
+          },
+          "sort_by": {
+            "type": "string",
+            "enum": [
+              "name",
+              "size",
+              "mtime"
+            ],
+            "description": "default name"
+          },
+          "offset": {
+            "type": "integer",
+            "description": "пропустить записей (default 0)"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "макс. записей, 1..1000 (default 200)"
+          },
+          "max_depth": {
+            "type": "integer",
+            "description": "глубина рекурсии, 0=без лимита (default 3)"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "run_python_script",
+      "description": "Выполнить Python-скрипт (script_path) или код (code) с таймаутом; вернуть returncode/stdout/stderr. ТРЕБУЕТ ПОДТВЕРЖДЕНИЯ ПОЛЬЗОВАТЕЛЯ В UI. cwd внутри workdir.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "script_path": {
+            "type": "string",
+            "description": "путь к .py (внутри workdir); если пуст — code"
+          },
+          "code": {
+            "type": "string",
+            "description": "код для python -c"
+          },
+          "script_args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "аргументы скрипта"
+          },
+          "cwd": {
+            "type": "string",
+            "description": "рабочий каталог (внутри workdirs)"
+          },
+          "timeout_sec": {
+            "type": "integer",
+            "description": "таймаут, 5..600 (default 60)"
+          },
+          "max_output": {
+            "type": "integer",
+            "description": "лимит символов вывода, 1000..20000 (default 6000)"
+          },
+          "env": {
+            "type": "object",
+            "description": "Дополнительные переменные среды ТОЛЬКО для этого запуска (поверх секции env из настроек). Обычные переменные задавайте в UI-панели «Интеграции и переменные среды», не здесь."
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "query_postgres_local",
+      "description": "ОДИН SQL-запрос к PostgreSQL из config.postgres. По умолчанию read-only (SELECT/WITH/EXPLAIN); запись только при allow_write=true и config.postgres.allow_write=true.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "sql": {
+            "type": "string",
+            "description": "один SQL-запрос, без ';' внутри и в конце"
+          },
+          "allow_write": {
+            "type": "boolean",
+            "description": "разрешить запись (default false)"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "макс. строк, 1..1000 (default 100)"
+          },
+          "timeout_sec": {
+            "type": "integer",
+            "description": "statement_timeout, default 30"
+          }
+        },
+        "required": [
+          "sql"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "list_postgres_tables",
+      "description": "Список таблиц/представлений в схемах PostgreSQL из config.postgres. Для каждой: тип, оценка строк, размер.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "схемы (default из config или agents_main,public)"
+          },
+          "name_like": {
+            "type": "string",
+            "description": "LIKE-фильтр имени (default '%')"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "макс. записей, 1..500 (default 100)"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "get_table_schema",
+      "description": "Структура таблицы: колонки, PK, индексы, FK + до 3 sample-rows. Имена проверяются по information_schema.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "table": {
+            "type": "string",
+            "description": "имя таблицы, опц. со схемой 'schema.table'"
+          },
+          "schema": {
+            "type": "string",
+            "description": "схема (default 'public')"
+          },
+          "sample_rows": {
+            "type": "integer",
+            "description": "sample-строк, 0..3 (default 3)"
+          }
+        },
+        "required": [
+          "table"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "bulk_insert_to_postgres",
+      "description": "Массовая вставка строк (JSON-массив объектов) в таблицу PostgreSQL через executemany. Требует config.postgres.allow_write=true. dict/list -> JSON для jsonb.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "table": {
+            "type": "string",
+            "description": "имя таблицы (опц. со схемой)"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "строки-объекты; ключи = колонки"
+          },
+          "rows_json": {
+            "type": "string",
+            "description": "альтернатива rows: JSON-строка массива"
+          },
+          "batch_size": {
+            "type": "integer",
+            "description": "строк в executemany, 1..1000 (default 200)"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "только валидация (default false)"
+          }
+        },
+        "required": [
+          "table"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "db_api_query",
+      "description": "Read-only SQL через HTTP API db_service (config.db_api.api_url). Только SELECT/WITH/EXPLAIN. Без config.db_api — «конфиг не задан: db_api».",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "один read-only SQL-запрос"
+          },
+          "max_rows": {
+            "type": "integer",
+            "description": "макс. строк, 1..1000 (default 100)"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "db_api_health",
+      "description": "JSON-статус HTTP API db_service (config.db_api.api_url): GET /health + /self_stats. Read-only.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "db_api_write",
+      "description": "Запись через HTTP API db_service: POST /insert или /human_request. Без config.db_api — «конфиг не задан: db_api».",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "operation": {
+            "type": "string",
+            "enum": [
+              "insert",
+              "human_request"
+            ],
+            "description": "что делать"
+          },
+          "table": {
+            "type": "string",
+            "description": "таблица (insert)"
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "колонки (insert)"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "строки (insert)"
+          },
+          "agent_task": {
+            "type": "string",
+            "description": "агент-получатель (human_request)"
+          },
+          "agent_quest": {
+            "type": "string",
+            "description": "текст задачи (human_request)"
+          },
+          "task_id": {
+            "type": "string",
+            "description": "id задачи (опц.)"
+          },
+          "status": {
+            "type": "string",
+            "description": "status (default 'wait')"
+          }
+        },
+        "required": [
+          "operation"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "rag_search",
+      "description": "Поиск по локальной RAG-базе (rag_chunks): эмбеддинг запроса через dfcloud /v1/embeddings + brute-force косинус, опц. rerank. Пустая база -> «RAG пуст».",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "поисковый запрос (1..1000)"
+          },
+          "top_k": {
+            "type": "integer",
+            "description": "число результатов, 1..5"
+          },
+          "min_score": {
+            "type": "number",
+            "description": "минимальный косинус (default 0.20)"
+          },
+          "source_like": {
+            "type": "string",
+            "description": "фильтр по пути источника (опц.)"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "фильтр по meta.tags (опц.)"
+          }
+        },
+        "required": [
+          "query"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "embed_and_store",
+      "description": "Инжест в RAG: файл (path) или карточка (title+content). Чанкинг, sha256-дедуп, эмбеддинги батчами через dfcloud /v1/embeddings, запись в rag_chunks. Идемпотентно.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "файл .md/.txt внутри workdir"
+          },
+          "title": {
+            "type": "string",
+            "description": "заголовок карточки"
+          },
+          "content": {
+            "type": "string",
+            "description": "текст карточки"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "теги"
+          },
+          "reingest": {
+            "type": "boolean",
+            "description": "переинжест файла (default false)"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "execute_ssh_command",
+      "description": "Выполнить команду по SSH (paramiko). host из config.ssh.servers или аргумент; host='' = default_home_host; host='*' = все серверы. Креды не логируются.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "команда shell (одна строка)"
+          },
+          "host": {
+            "type": "string",
+            "description": "хост/имя (default default_home_host)"
+          },
+          "port": {
+            "type": "integer",
+            "description": "SSH-порт (default 22)"
+          },
+          "user": {
+            "type": "string",
+            "description": "пользователь"
+          },
+          "key_path": {
+            "type": "string",
+            "description": "путь к ключу"
+          },
+          "password": {
+            "type": "string",
+            "description": "пароль (не логируется)"
+          },
+          "timeout_sec": {
+            "type": "integer",
+            "description": "таймаут, 5..300 (default 60)"
+          },
+          "output_handling": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "save_to_file",
+              "full"
+            ],
+            "description": "default auto"
+          },
+          "save_path": {
+            "type": "string",
+            "description": "куда сохранить вывод (внутри workdir)"
+          }
+        },
+        "required": [
+          "command"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "execute_ssh_command_home",
+      "description": "Команда по SSH на ДОМАШНЕМ сервере из config.ssh_home (креды только из конфига). Без секции — «конфиг не задан: ssh_home».",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "команда shell"
+          },
+          "output_handling": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "save_to_file",
+              "full"
+            ],
+            "description": "default auto"
+          },
+          "save_dir": {
+            "type": "string",
+            "description": "каталог сохранения (внутри workdir; default logs/)"
+          },
+          "timeout_sec": {
+            "type": "integer",
+            "description": "таймаут, 5..300 (default 60)"
+          }
+        },
+        "required": [
+          "command"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "ssh_execute_on_all_servers",
+      "description": "Параллельный прогон одной команды по config.ssh.servers[] (или аргументу servers). Ответ — массив per-host. Без config.ssh.servers — «конфиг не задан: ssh».",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "servers": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "[{host,port,user,auth}] (опц.)"
+          },
+          "command": {
+            "type": "string",
+            "description": "команда shell"
+          },
+          "output_mode": {
+            "type": "string",
+            "enum": [
+              "smart",
+              "full",
+              "save_to_file",
+              "errors_only",
+              "stats_only"
+            ],
+            "description": "default smart"
+          },
+          "timeout_per_server": {
+            "type": "integer",
+            "description": "таймаут на сервер, 5..300 (default 60)"
+          }
+        },
+        "required": [
+          "command"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "download_file_from_server",
+      "description": "Скачать файл по SFTP с сервера в локальный каталог внутри workdirs. Лимит config.ssh.max_download_bytes (default 50 МБ).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "хост/имя (default default_home_host)"
+          },
+          "remote_path": {
+            "type": "string",
+            "description": "путь на сервере"
+          },
+          "local_path": {
+            "type": "string",
+            "description": "локальный путь (внутри workdir)"
+          },
+          "port": {
+            "type": "integer",
+            "description": "SSH-порт (default 22)"
+          },
+          "user": {
+            "type": "string",
+            "description": "пользователь"
+          },
+          "key_path": {
+            "type": "string",
+            "description": "путь к ключу"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "перезаписать (default false)"
+          }
+        },
+        "required": [
+          "remote_path",
+          "local_path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "upload_file_to_server",
+      "description": "Загрузить локальный файл (из workdirs) по SFTP на сервер. Локальный путь проходит PathGuard; удалённая запись вне config.ssh.upload_dirs — отказ.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "хост/имя (default default_home_host)"
+          },
+          "local_path": {
+            "type": "string",
+            "description": "локальный файл внутри workdir"
+          },
+          "remote_path": {
+            "type": "string",
+            "description": "путь на сервере"
+          },
+          "port": {
+            "type": "integer",
+            "description": "SSH-порт (default 22)"
+          },
+          "user": {
+            "type": "string",
+            "description": "пользователь"
+          },
+          "key_path": {
+            "type": "string",
+            "description": "путь к ключу"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "перезаписать (default false)"
+          }
+        },
+        "required": [
+          "local_path",
+          "remote_path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "batch_file_analyzer",
+      "description": "Батч-анализ НЕСКОЛЬКИХ файлов через LLM: для каждого файла отдельный запрос с промптом prompt, результат в out-файл (markdown). resume/detach, лимиты max_files/max_file_chars.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "каталог с файлами (внутри workdir)"
+          },
+          "list_file": {
+            "type": "string",
+            "description": "файл-список путей вместо dir"
+          },
+          "pattern": {
+            "type": "string",
+            "description": "glob-фильтр (default '*.md')"
+          },
+          "prompt": {
+            "type": "string",
+            "description": "инструкция модели (обязателен)"
+          },
+          "out": {
+            "type": "string",
+            "description": "файл результата (обязателен)"
+          },
+          "model": {
+            "type": "string",
+            "description": "модель (default — сессии)"
+          },
+          "max_files": {
+            "type": "integer",
+            "description": "лимит файлов, 1..200 (default 20)"
+          },
+          "max_file_chars": {
+            "type": "integer",
+            "description": "лимит символов файла, 1000..60000 (default 12000)"
+          },
+          "resume": {
+            "type": "boolean",
+            "description": "пропустить уже обработанные (default true)"
+          },
+          "detach": {
+            "type": "boolean",
+            "description": "фон (default false)"
+          }
+        },
+        "required": [
+          "prompt",
+          "out"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "log_chunk_analyzer",
+      "description": "Батч-анализ БОЛЬШОГО лога по срезам через LLM: окна по chunk_lines с overlap, сводка в out (обязателен). resume/detach.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "файл лога внутри workdir"
+          },
+          "out": {
+            "type": "string",
+            "description": "файл сводки (обязателен)"
+          },
+          "prompt": {
+            "type": "string",
+            "description": "что искать (default: ошибки/аномалии)"
+          },
+          "chunk_lines": {
+            "type": "integer",
+            "description": "строк в срезе, 200..5000 (default 1000)"
+          },
+          "overlap_lines": {
+            "type": "integer",
+            "description": "перекрытие (default 50)"
+          },
+          "max_chunks": {
+            "type": "integer",
+            "description": "лимит срезов, 1..100 (default 10)"
+          },
+          "model": {
+            "type": "string",
+            "description": "модель (default — сессии)"
+          },
+          "resume": {
+            "type": "boolean",
+            "description": "продолжить (default true)"
+          },
+          "detach": {
+            "type": "boolean",
+            "description": "фон (default false)"
+          }
+        },
+        "required": [
+          "path",
+          "out"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "save_note",
+      "description": "Сохранить заметку/чекпоинт в локальную БД агента (notes). Эквивалент save_progress/mailbox. Не создаёт файлов.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "краткий заголовок"
+          },
+          "content": {
+            "type": "string",
+            "description": "текст (markdown, до 8000)"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "note",
+              "checkpoint"
+            ],
+            "description": "default note"
+          },
+          "done": {
+            "type": "string",
+            "description": "checkpoint: что сделано"
+          },
+          "results": {
+            "type": "string",
+            "description": "checkpoint: результаты"
+          },
+          "remaining": {
+            "type": "string",
+            "description": "checkpoint: что осталось"
+          }
+        },
+        "required": [
+          "title",
+          "content"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "http_request",
+      "description": "Универсальный REST/HTTP-запрос (Jira, Zabbix, ITCRM, GitLab, любой внутренний API). Секреты НЕ передавать в аргументах — использовать плейсхолдеры {{имя}} (берутся из config.http.secrets). Хосты ограничены белым списком config.http.allowed_hosts; тело ответа ограничено; не-GET методы требуют подтверждения пользователя. Ответ: status/headers/text или json; большое тело — в full_output_path.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "description": "GET|POST|PUT|PATCH|DELETE|HEAD (default GET)"
+          },
+          "url": {
+            "type": "string",
+            "description": "полный http(s) URL"
+          },
+          "headers": {
+            "type": "object",
+            "description": "заголовки; значения-плейсхолдеры {{secret}} подставляются из конфига"
+          },
+          "params": {
+            "type": "object",
+            "description": "query-параметры"
+          },
+          "json": {
+            "type": "object",
+            "description": "JSON-тело запроса"
+          },
+          "body": {
+            "type": "string",
+            "description": "сырое текстовое тело (вместо json)"
+          },
+          "timeout": {
+            "type": "integer",
+            "description": "таймаут секунд, 1..180 (default из config.http.timeout)"
+          },
+          "follow_redirects": {
+            "type": "boolean",
+            "description": "переходить по 30x (default false, хост проверяется)"
+          },
+          "save_to": {
+            "type": "string",
+            "description": "сохранить сырое тело в файл внутри workdir"
+          },
+          "max_output_chars": {
+            "type": "integer",
+            "description": "лимит текста в ответе (default 12000)"
+          },
+          "ssl_section": {
+            "type": "string",
+            "enum": [
+              "jira",
+              "zabbix",
+              "itcrm",
+              "http"
+            ],
+            "description": "Необязательно: из какой секции конфига брать TLS-настройки (ca_bundle/verify_ssl). По умолчанию — строгая проверка системными корнями. Для стендов с внутренней УЦ (например zabbix-internal) укажите свою секцию, а в конфиге задайте ca_bundle (предпочтительно) или verify_ssl=false (ослабление, только по решению человека)."
+          }
+        },
+        "required": [
+          "url"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "api_dry_run",
+      "description": "Предпросмотр HTTP-запроса БЕЗ отправки: метод/URL/заголовки/тело с подставленными (замаскированными) секретами, вердикт белого списка хостов и нужен ли конформ. Безопасно: ничего не отправляет.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "headers": {
+            "type": "object"
+          },
+          "params": {
+            "type": "object"
+          },
+          "json": {
+            "type": "object"
+          },
+          "body": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "jira_search",
+      "description": "Поиск заявок Jira по JQL (POST /rest/api/2/search). Нужна секция config.jira.base_url.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "jql": {
+            "type": "string",
+            "description": "JQL, напр. project = SUP AND statusCategory != Done ORDER BY created DESC"
+          },
+          "maxResults": {
+            "type": "integer",
+            "description": "1..200, default 25"
+          },
+          "startAt": {
+            "type": "integer"
+          },
+          "fields": {
+            "type": "array",
+            "description": "список полей (summary,status,assignee,...)",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "jql"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "jira_get",
+      "description": "Просмотр заявки Jira по ключу (GET /rest/api/2/issue/{key}); comments=true — приложить комментарии.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "ключ заявки, напр. SUP-123"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expand": {
+            "type": "string"
+          },
+          "comments": {
+            "type": "boolean"
+          },
+          "maxResults": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "jira_create",
+      "description": "Создать заявку Jira (POST /rest/api/2/issue). ТРЕБУЕТ подтверждения пользователя. Простой режим: project+summary(+description,issue_type); продвинутый — готовый fields{}.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "issue_type": {
+            "type": "string",
+            "description": "default Task"
+          },
+          "fields": {
+            "type": "object",
+            "description": "полный объект fields для API"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "priority": {
+            "type": "string"
+          },
+          "assignee": {
+            "type": "string"
+          },
+          "parent": {
+            "type": "string"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "jira_transition",
+      "description": "Смена статуса заявки Jira. Без transition_id возвращает СПИСОК доступных переходов (read-only); с transition_id — выполняет переход (ТРЕБУЕТ подтверждения), опционально со комментарием.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "transition_id": {
+            "type": "string",
+            "description": "id перехода из списка; пусто/'list' — только показать переходы"
+          },
+          "comment": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "jira_comment",
+      "description": "Добавить комментарий к заявке Jira (ТРЕБУЕТ подтверждения).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "body"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "zabbix_api",
+      "description": "Zabbix JSON-RPC 2.0 (problem.get, alert.get, trigger.get, host.get, item.get, item.set, ...). URL и креды — из config.zabbix (api_token или user+password, сессия кэшируется). Read-методы (.get) выполняются сразу, write — требуют подтверждения.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "description": "метод API Zabbix, напр. problem.get"
+          },
+          "params": {
+            "type": "object",
+            "description": "params по документация Zabbix"
+          },
+          "timeout": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "method"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "itcrm_request",
+      "description": "Универсальный запрос к API ITCRM (база из config.itcrm.base_url + относительный path). Typed-операции появятся после получения swagger. Не-GET требует подтверждения.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string",
+            "description": "напр. /api/v1/tasks"
+          },
+          "params": {
+            "type": "object"
+          },
+          "json": {
+            "type": "object"
+          },
+          "timeout": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "confluence_search",
+      "description": "Поиск страниц Confluence (техдокументация). READ — выполняется без подтверждения. Принимает CQL (type=page AND space=DOC AND text~\"миграция\") или пару space+title. Возвращает id, title, версию, space и ссылку — id нужен для confluence_get/update. Креды и хост берутся из config.confluence (в аргументах токенов нет).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "cql": {
+            "type": "string",
+            "description": "CQL-запрос Confluence, напр. type=page AND space=DOC AND text~\"backup\""
+          },
+          "space": {
+            "type": "string",
+            "description": "ключ пространства (в паре с title — поиск по названию)"
+          },
+          "title": {
+            "type": "string",
+            "description": "название страницы (допускается подстрока)"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "сколько страниц вернуть, 1..100 (default 20)"
+          },
+          "expand": {
+            "type": "array",
+            "description": "дополнительные поля (version,space,metadata.labels)",
+            "items": {
+              "type": "string"
+            }
+          },
+          "max_output_chars": {
+            "type": "integer",
+            "description": "лимит текста ответа (default 9000)"
+          },
+          "timeout": {
+            "type": "integer",
+            "description": "таймаут секунд 1..180"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "confluence_get",
+      "description": "Прочитать страницу Confluence по id ИЛИ по паре space+title. Возвращает: заголовок, версию (нужна для confluence_update), метки, ссылку, storage-тело (XHTML) и его читаемое текстовое представление (text) — чтобы не тащить весь XHTML в контекст. READ — без подтверждения.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "id страницы (из confluence_search)"
+          },
+          "space": {
+            "type": "string",
+            "description": "пространство (вместе с title, если id неизвестен)"
+          },
+          "title": {
+            "type": "string",
+            "description": "точное название страницы"
+          },
+          "expand": {
+            "type": "string",
+            "description": "что раскрыть (default body.storage,version,space,metadata.labels,ancestors)"
+          },
+          "text": {
+            "type": "boolean",
+            "description": "прикладывать ли читаемый текст из storage (default true)"
+          },
+          "max_text_chars": {
+            "type": "integer",
+            "description": "лимит читаемого текста, 500..40000 (default 6000)"
+          },
+          "max_output_chars": {
+            "type": "integer",
+            "description": "лимит JSON-ответа (default 9000)"
+          },
+          "timeout": {
+            "type": "integer",
+            "description": "таймаут секунд"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "confluence_create",
+      "description": "Создать страницу в Confluence. WRITE — требует подтверждения пользователя. Тело передают в Markdown (body_markdown) — харнес сам конвертирует в формат storage (заголовки, списки, таблицы, код, цитаты, {note}/{warning}); можно дать готовый XHTML в body_storage. Возвращает id, версию и ссылку.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "space": {
+            "type": "string",
+            "description": "ключ пространства (обязательно), напр. DOC"
+          },
+          "title": {
+            "type": "string",
+            "description": "заголовок страницы (обязательно)"
+          },
+          "body_markdown": {
+            "type": "string",
+            "description": "содержимое в Markdown (рекомендуется)"
+          },
+          "body_storage": {
+            "type": "string",
+            "description": "готовый Confluence storage (XHTML)"
+          },
+          "body": {
+            "type": "string",
+            "description": "универсальное поле: XHTML пройдёт как есть, Markdown сконвертируется"
+          },
+          "parent_id": {
+            "type": "string",
+            "description": "id родительской страницы (иначе страница — в корне пространства)"
+          },
+          "labels": {
+            "type": "array",
+            "description": "метки новой страницы",
+            "items": {
+              "type": "string"
+            }
+          },
+          "timeout": {
+            "type": "integer",
+            "description": "таймаут секунд"
+          }
+        },
+        "required": [
+          "space",
+          "title"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "confluence_update",
+      "description": "Обновить страницу Confluence. WRITE — требует подтверждения. Версию incremентировать РУКАМИ НЕ НУЖНО: инструмент читает текущую версию и ставит +1 (иначе Confluence ответит 409). Безопасно: без тела запись НЕ выполняется — сначала confluence_get. expect_version защищает от гонки (если правку внесли между чтением и записью). dry_run=true показывает текущую версию без записи.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "id страницы"
+          },
+          "space": {
+            "type": "string",
+            "description": "пространство (если id неизвестен)"
+          },
+          "title": {
+            "type": "string",
+            "description": "название (если id неизвестен) или новый заголовок"
+          },
+          "body_markdown": {
+            "type": "string",
+            "description": "НОВОЕ тело в Markdown (заменяет полностью)"
+          },
+          "body_storage": {
+            "type": "string",
+            "description": "новое тело в XHTML"
+          },
+          "body": {
+            "type": "string",
+            "description": "универсальное поле тела"
+          },
+          "expect_version": {
+            "type": "integer",
+            "description": "версия, которую вы читали; расхождение = запись отменена"
+          },
+          "comment": {
+            "type": "string",
+            "description": "комментарий к версии (до 250 знаков)"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "только проверить версию/доступность, не писать"
+          },
+          "timeout": {
+            "type": "integer",
+            "description": "таймаут секунд"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "confluence_attach",
+      "description": "Загрузить файл во вложения страницы Confluence (схема/скриншот/CSV). WRITE — требует подтверждения. Файл берётся ТОЛЬКО из разрешённых каталогов агента (workdirs), лимит размера — max_size_mb (default 20). Если файл с таким именем уже есть — выполняется обновление вложения, а не дубликат.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "id страницы"
+          },
+          "space": {
+            "type": "string",
+            "description": "пространство (если id неизвестен)"
+          },
+          "title": {
+            "type": "string",
+            "description": "название страницы (если id неизвестен)"
+          },
+          "path": {
+            "type": "string",
+            "description": "путь к файлу внутри workdirs"
+          },
+          "filename": {
+            "type": "string",
+            "description": "имя файла в Confluence (default — имя исходного)"
+          },
+          "content_type": {
+            "type": "string",
+            "description": "MIME (default по расширению)"
+          },
+          "comment": {
+            "type": "string",
+            "description": "комментарий к вложению"
+          },
+          "max_size_mb": {
+            "type": "integer",
+            "description": "лимит размера, 1..200 (default 20)"
+          },
+          "timeout": {
+            "type": "integer",
+            "description": "таймаут секунд"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "confluence_labels",
+      "description": "Метки страницы Confluence. Без add/remove — показывает текущие (READ, без подтверждения). С add/remove — изменяет (WRITE, подтверждение). Метки нормализуются в нижний регистр; снятие метки требует права Delete (иначе Confluence молча не даст).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "id страницы"
+          },
+          "space": {
+            "type": "string",
+            "description": "пространство (если id неизвестен)"
+          },
+          "title": {
+            "type": "string",
+            "description": "название страницы (если id неизвестен)"
+          },
+          "add": {
+            "type": "array",
+            "description": "метки для добавления",
+            "items": {
+              "type": "string"
+            }
+          },
+          "remove": {
+            "type": "array",
+            "description": "метки для снятия",
+            "items": {
+              "type": "string"
+            }
+          },
+          "timeout": {
+            "type": "integer",
+            "description": "таймаут секунд"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "config_selfcheck",
+      "description": "Самодиагностика конфигурации агента БЕЗ раскрытия секретов: какие секции заполнены (jira/zabbix/itcrm/postgres/http/env), хосты без кредов, длины токенов (не значения), активная политика подтверждений, workdirs, список «что настроить». params.probe=true — живые пробы: LLM /models, Jira serverInfo, Zabbix apiinfo.version. Первый шаг при «интеграция не работает»: показывает, пустая ли секция, вместо падения другого инструмента.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "sections": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Фильтр секций (jira, zabbix, itcrm, http, postgres, ssh, env, agent, aihive). Пусто = все."
+          },
+          "probe": {
+            "type": "boolean",
+            "description": "Делать живые сетевые пробы интеграций (по умолч. false)."
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "await_human",
+      "description": "Запросить у человека значение и дождаться ответа (агент НЕ видит экран и не хранит второй фактор). kind: otp — код из authenticator/SMS; confirm — подтвердить дорогую операцию (да/нет); input — произвольный текст/значение; secret — токен/пароль, который нельзя писать в отчёты. Возвращает value. Если человек не ответил — ok:false с причиной; НЕ выдумывай ответ за человека и не повторяй запрос молча.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string",
+            "description": "Что спросить (один вопрос, коротко)."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "otp",
+              "confirm",
+              "input",
+              "secret"
+            ]
+          },
+          "hint": {
+            "type": "string",
+            "description": "Контекст для человека: где взять код/что подтверждаем."
+          },
+          "timeout_sec": {
+            "type": "integer",
+            "description": "Сколько секунд ждать (5..3600, по умолчанию 180)."
+          }
+        },
+        "required": [
+          "question"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "plugin_selfcheck",
+      "description": "Диагностика ПОДКЛЮЧАЕМЫХ БИБЛИОТЕК (плагинов) харнеса: какие внешние модули реально загружены, какие инструменты они дали, а что не загрузилось и почему (путь, sha256, недостающие модули, политика доверия). Тяжёлый функционал (браузер, зрение/клики, офисные форматы) распространяется отдельными .py-файлами рядом с exe и НЕ входит в exe: если инструментов группы нет — сначала спроси здесь, а не выдумывай отказ. reload=true перечитывает каталоги без перезапуска.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "reload": {
+            "type": "boolean",
+            "description": "перечитать каталоги плагинов"
+          },
+          "name": {
+            "type": "string",
+            "description": "вернуть карточку одного плагина"
+          },
+          "probe": {
+            "type": "boolean",
+            "description": "вызвать selfcheck() самих плагинов (живая проверка)"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "credential_status",
+      "description": "Что настроено для интеграций (Jira/Zabbix/Confluence/ITCRM), каких полей не хватает и где они вводятся в UI. Значения секретов НЕ показывает (только маски/длины). Первый шаг, когда задача упёрлась в «нет доступа».",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "credential_setup",
+      "description": "Безопасно настроить доступ: значение поля вводит человек в маскированном окне UI, харнес пишет его в config.json САМ, агент значение НЕ получает и не видит. Используй вместо просьб «дай пароль в чат» (пароль в чате = утечка в логи LLM). args: section + fields (поле -> подпись, что это и где взять).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "section": {
+            "type": "string",
+            "description": "jira|zabbix|confluence|itcrm"
+          },
+          "fields": {
+            "type": "object",
+            "description": "{\"token\": \"какой токен и где его взять\"} — 1..6 разрешённых полей секции"
+          }
+        },
+        "required": [
+          "section",
+          "fields"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "credential_check",
+      "description": "Живая проверка доступов (probe): Jira serverInfo, Zabbix apiinfo.version, Confluence, LLM /models. Секретов не возвращает — только ok/ошибка/что чинить.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "sqlite_list",
+      "description": "Найти sqlite-базы (.db/.sqlite) в рабочих каталогах: размер, mtime, наличие WAL, разрешён ли путь для sqlite_*.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "roots": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "каталоги для обхода (по умолчанию — рабочие каталоги агента)"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "максимум находок (default 200)"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "sqlite_schema",
+      "description": "DDL таблиц sqlite, колонки, индексы, FK, число строк и 3 sample-строки (read-only).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "путь к .db"
+          },
+          "like": {
+            "type": "string",
+            "description": "фильтр по имени таблицы (подстрока)"
+          },
+          "max_tables": {
+            "type": "integer",
+            "description": "макс таблиц в ответе (default 30)"
+          },
+          "samples": {
+            "type": "boolean",
+            "description": "включать ли sample-строки (default true)"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "sqlite_query",
+      "description": "read-only SELECT/WITH/EXPLAIN к sqlite: mode=ro + PRAGMA query_only, лимит строк, ATTACH/load_extension запрещены. Писать — только sqlite_execute.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "путь к .db"
+          },
+          "sql": {
+            "type": "string",
+            "description": "один запрос (без ';' внутри)"
+          },
+          "params": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "параметры ? по порядку"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "строк (default 200, максимум 2000)"
+          }
+        },
+        "required": [
+          "path",
+          "sql"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "sqlite_execute",
+      "description": "ОДНА изменяющая операция (INSERT/UPDATE/DELETE/ALTER/CREATE) с подтверждением человека и авто-бэкапом VACUUM INTO перед изменением. Транзакция: при ошибке — откат.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "путь к .db"
+          },
+          "sql": {
+            "type": "string",
+            "description": "один оператор"
+          },
+          "params": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "параметры ? по порядку"
+          },
+          "backup": {
+            "type": "boolean",
+            "description": "сделать VACUUM INTO перед изменением (default true)"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "только показать, что будет выполнено"
+          }
+        },
+        "required": [
+          "path",
+          "sql"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "sqlite_backup",
+      "description": "Консистентный снапшот базы через VACUUM INTO (без остановки работы) либо список существующих бэкапов (list=true).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "путь к .db"
+          },
+          "dest": {
+            "type": "string",
+            "description": "куда писать (default: рядом с базой)"
+          },
+          "list": {
+            "type": "boolean",
+            "description": "только список бэкапов"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "sqlite_import_csv",
+      "description": "Импорт CSV в таблицу sqlite (write, подтверждение). Таблицу создаст, если её нет; чужие колонки — только с add_columns=true.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "путь к .db"
+          },
+          "csv": {
+            "type": "string",
+            "description": "путь к csv"
+          },
+          "table": {
+            "type": "string",
+            "description": "имя таблицы"
+          },
+          "delimiter": {
+            "type": "string",
+            "description": "символ-разделитель (default авто)"
+          },
+          "add_columns": {
+            "type": "boolean",
+            "description": "добавить недостающие колонки (default false)"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "макс строк импорта"
+          }
+        },
+        "required": [
+          "path",
+          "csv",
+          "table"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "sqlite_export_csv",
+      "description": "Экспорт SELECT (или всей таблицы) в CSV-файл в рабочем каталоге. Источник открывается только на чтение.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "путь к .db"
+          },
+          "sql": {
+            "type": "string",
+            "description": "SELECT-запрос (или используй table)"
+          },
+          "table": {
+            "type": "string",
+            "description": "имя таблицы вместо sql"
+          },
+          "out": {
+            "type": "string",
+            "description": "имя/путь файла csv"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "макс строк (default 2000)"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "file_move",
+      "description": "Переместить/переименовать файл внутри разрешённых каталогов (write, подтверждение). PathGuard: вне workdirs и config.json/ключи — DENIED.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "src": {
+            "type": "string",
+            "description": "исходный файл"
+          },
+          "dst": {
+            "type": "string",
+            "description": "новый путь/имя"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "заменить, если приемник существует"
+          }
+        },
+        "required": [
+          "src",
+          "dst"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "file_copy",
+      "description": "Скопировать файл внутри разрешённых каталогов (метаданные сохраняются).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "src": {
+            "type": "string",
+            "description": "исходный файл"
+          },
+          "dst": {
+            "type": "string",
+            "description": "куда копировать"
+          },
+          "overwrite": {
+            "type": "boolean",
+            "description": "заменить, если приемник существует"
+          }
+        },
+        "required": [
+          "src",
+          "dst"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "file_delete",
+      "description": "Удалить файл: по умолчанию НЕ удаляет, а переносит в подкаталог archive/ с меткой времени (карантин, откат возможен). Полное удаление — только purge=true (write, подтверждение).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "файл"
+          },
+          "purge": {
+            "type": "boolean",
+            "description": "удалить без карантина (default false)"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "file_checksum",
+      "description": "Хеш-сумма файла (sha256 по умолчанию) + размер: для trusted_script_hashes и контроля целостности поставок.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "файл"
+          },
+          "algo": {
+            "type": "string",
+            "description": "sha256|md5|sha1 (default sha256)"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "rag_stats",
+      "description": "Состояние базы знаний агента: сколько чанков, настройки модели/размерности, распределение по исходным файлам.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "rag_ingest_dir",
+      "description": "Индестировать КАТАЛОГ файлов в RAG за один вызов (вместо десятков вызовов embed_and_store). Идемпотентно по sha256 чанка.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "каталог с .md/.txt"
+          },
+          "exts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "расширения (default .md,.txt)"
+          },
+          "max_files": {
+            "type": "integer",
+            "description": "лимит файлов за вызов (default 200)"
+          },
+          "reingest": {
+            "type": "boolean",
+            "description": "перезаписать чанки источника (default false)"
+          }
+        },
+        "required": [
+          "dir"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "env_list",
+      "description": "Имена переменных среды из конфига агента (значения — секреты, наружу не отдаются). Скрипты агента видят их через os.environ.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    }
+  },
+{
+  "type": "function",
+  "function": {
+    "name": "finish_task",
+    "description": "Завершить задачу: финализация разрешена только если все заявленные артефакты реально существуют и не пусты. Пустой summary или отсутствующий файл -> отказ, задача продолжается. В режиме 'once' успешный вызов завершает цикл агента.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "summary": {
+          "type": "string",
+          "description": "что сделано (обязательно, без него финализации нет)"
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "пути созданных файлов (отчёты, выгрузки, скрипты); пусто допустимо, если задача не оставляет файлов"
+        }
+      },
+      "required": [
+        "summary"
+      ]
+    }
+  }
+}
+]

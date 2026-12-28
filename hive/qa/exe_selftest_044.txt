@@ -1,0 +1,71 @@
+===== --mode selftest rc=1 =====
+============================================================
+
+ hive Client Ч SELFTEST
+
+ API: https://api.example.com/v1
+
+ token: <эхЄ Єюъхэр>
+
+============================================================
+
+2026-12-18 01:14:11 [INFO] selftest agent_bridge OK client_module=__main__ missing=none have_agent=True
+
+2026-12-18 01:14:11 [INFO] selftest agent_tools38 OK schemas=56 (v0.4.1: 32 + 6 confluence_*)
+
+2026-12-18 01:14:11 [INFO] selftest await_human_exe OK in_registry=True fail_closed=True reason=no_human_channel
+
+2026-12-18 01:14:11 [INFO] selftest p0_v036    OK time+safe_url=True base_url_norm=True html_gate=True selfcheck=True selfcheck_err_ok=True
+
+2026-12-18 01:14:11 [INFO] selftest agent_dbport OK sqlite Ё фюь ё config: E:\df_agents\key_gemma\workspace\646a286d\hive\dist
+
+2026-12-18 01:14:11 [INFO] selftest ui_models  OK select=True no_datalist=True js=True dir=C:\Users\VTB_USER\AppData\Local\Temp\_MEI000026542\ui
+
+2026-12-18 01:14:11 [INFO] selftest ui_v033    OK copy_js=True panel=True css=True js=True api_missing=none core=True
+
+2026-12-18 01:14:11 [INFO] selftest ui_v034    OK js=True panel=True api_missing=none core=True
+
+2026-12-18 01:14:11 [INFO] selftest ui_v035    OK html_missing=none js=True css=True backend=True api_missing=none 
+
+2026-12-18 01:14:11 [INFO] selftest ui_v037    OK js=True css=True api_missing=none core=True
+
+2026-12-18 01:14:11 [INFO] selftest exe_v041   OK cf_missing=none md=True policy=True loop=True js_batch=True session=True
+
+2026-12-18 01:14:11 [INFO] selftest http_policy OK allowlist=True ssrf=True policy=True mask=True dry=True
+
+[FAIL] ╥юъхэ эх чрфрэ (--token шыш --token-file).
+
+===== --mode agent-selftest rc=0 =====
+hive 0.4.4 Ч AGENT SELFTEST (тэєЄЁш frozen exe)
+
+[PASS] 1. file-tools (read ўрэърьш/write/list/PathGuard) Ч read ўрэърьш (next_line ъюЁЁхъЄхэ), write, list, PathGuard DENIED
+
+[PASS] 2. run_python_script (echo/timeout/confirm) Ч echo rc=0 stdout ok; timeout ёЁрсюЄры; confirm-ухщЄ юЄърчры схч яюфЄтхЁцфхэш 
+
+[PASS] 3. sqlite (WAL/session/messages) + PG ъюэЇшу-ухщЄ Ч WAL ok, session=a47d7c15, 1 ёююс∙хэшх; PG-ъюэЇшу эх чрфрэ -> ъюЁЁхъЄэр  ю°шсър
+
+[SKIP] 4. RAG (шэцхёЄ -> top-1) Ч SKIP: эхЄ API-Єюъхэр (config.apihive.api_key)
+
+[PASS] 5. agent_loop MOCK-LLM (tool_call -> done) Ч mock-Ўшъы: tool_call write -> done, usage prompt=150 completion=30, 9 ёюс√Єшщ
+
+[PASS] 6. tools.json/registry (ёїхь√ == callables) Ч 56 ёїхь, registry ёютярфрхЄ, REST-9 эр ьхёЄх
+
+[PASS] 7. PathGuard (уЁрэшЎ√, commonpath, яєёЄ√х workdirs) Ч inside ok, outside DENIED, commonpath-ыютє°ър чръЁ√Єр, яєёЄ√х workdirs -> юЄърч
+
+[PASS] 8. HTTP-шэёЄЁєьхэЄ√ (allowlist, ёхъЁхЄ√, dry-run, policy) Ч allowlist/DENIED, ёїхь√ http/https, SSRF-ыютє°ъш, dry-run ьрёъшЁєхЄ ёхъЁхЄ√, confirm-policy (read Єшїю / write ёяЁюёшЄ№), ю°шсъш ъюэЇшур ўшЄрхь√
+
+[PASS] 9. env + шэЄхуЁрЎшш (Jira/Zabbix 2FA session_token, ьрёъш) Ч env->run_python (схч єЄхўъш чэрўхэшщ), ьрёъшЁютрэшх session_token, zabbix session_token/auth_mode
+
+[PASS] 10. confirm-ухщЄ v0.3.4 (double-gate/late/TTL/яюышЄшър/persist) Ч once-allow ok, repeat-click already, double-register unlocked by one answer, TTL expired -> False + event (1.0s), late-click after TTL already, policy deny/ask/session/always ok, persist+restart ok
+
+[PASS] 11. P0 v0.3.6-яръхЄр (zabbix import, base_url, selfcheck, trusted) Ч P0-1/2/3/5 чръЁ√Є√ (zabbix схч NameError, base_url+selfcheck+trusted-script)
+
+[PASS] 12. await_human + ЎхыюёЄэюёЄ№ ёїхь (v0.3.7) Ч ёїхь√ Ўхы√ (array+items), await_human: fail-closed/confirm/ёхъЁхЄ/stop, 56 ёїхь
+
+[PASS] 13. Confluence (MD->storage, яюышЄшъш, ртЄю-тхЁёш ) Ч MD<->storage (¤ъЁрэшЁютрэшх), write-яюышЄшър, ртЄю-тхЁёш , PathGuard, ёхъЁхЄ-єЄхўър: OK
+
+[PASS] 14. P2-7 яръхЄ яюфЄтхЁцфхэшщ + лэр ёхёёш■╗ Ч 5 write-т√чютют °рур = 1 тюяЁюё (meta ё 5 ърэфшфрЄрьш), яръхЄ цшт╕Є Ёютэю т уЁрэшЎрї °рур (2 °рур -> 2 тюяЁюёр), лэр ёхёёш■╗ яхЁхцштрхЄ яхЁхёючфрэшх Ўшъыр; т config эх яш°хЄё , deny_always уыртэхх; ртЄюэрцрЄшх тшфэю (auto_approved+level)
+
+[PASS] 15. яюфъы■ўрхь√х сшсышюЄхъш 0.4.2 (ш тэєЄЁш exe) Ч чруЁєцхэю яырушэют 0 (Ё фюь ё exe эхЄ), шэёЄЁєьхэЄют  фЁр 56 + яырушээ√ї 0, ёїхь√==callable; frozen: app_dir=ърЄрыюу exe, эх _MEIPASS; ўєцющ ърЄрыюу схч hash юЄъыюэ╕э; hash ЁрчЁх°шы, tools.call() фю°╕ы фю яырушэр
+
+╚╥╬├╬: 14 PASS, 1 SKIP, 0 FAIL

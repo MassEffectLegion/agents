@@ -1,0 +1,12 @@
+--- a/beechat_agent/agent_loop.py
++++ b/beechat_agent/agent_loop.py
+@@ -114,7 +114,9 @@
+         self._t_start = time.monotonic()
+ 
+     # ---------- события ----------
+     def _emit(self, etype: str, **payload) -> None:
++        if self.task_id is not None:
++            payload.setdefault("task_id", self.task_id)
+         self.events.put({"type": etype, **payload})
+ 
+     def _check_stop(self) -> None:

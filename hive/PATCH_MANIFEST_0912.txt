@@ -1,0 +1,20 @@
+# PATCH MANIFEST — hive 0.9.12 (STAGE2 конвейер 22ab0636_0912, 28.12.2026)
+
+5 фиксов по SPEC 22ab0636_review_0911_human_test_alfa.md (owner alfa; human live-тест 0.9.11):
+- A1 (P0): ui/agent.js renderWorkdirs() if(!box) guard + loadPolicyPanel() из loadSettingsView() —
+  «Не могу выбрать Опасные действия» (крах цепочки после удаления id agent-workdirs в 0.8.1).
+- A3 (P1): «История» = лента сессии: kg_queue.session_feed() (messages/tool_events по session_id),
+  agent_tab._js_task_history отдаёт оба массива, showTaskHistory рендер user/assistant + tool-карточки.
+- N1 (P1): result_tail '[завершено: подтверждение не получено — <tool>, таймаут Nс]' при
+  confirm-timeout/abort ОБАМИ путями (run()->None в finally; StopRequested-ветка через locals()) +
+  реальные steps_used/tokens_used через queue.add_usage.
+- B1 (P1): task_create warning «модель не выбрана — будет default» (пустые level_opts.models).
+- A2 (P2): v_task_usage_board + q.prompt (DDL schema_v4.sql + self-heal пересоздания вьюхи в
+  kg_queue.board для существующих БД) + tooltip/кнопка «текст»/result_tail на доске задач.
+
+STAGE2: applier apply_0912.py (координатор key_qwen27b, HTQ 1843fdb6/42afb31e); правки якорями
+count==1, идемпотентность, бэкапы backup_0912/, инвариант двойников m2/v05_dev kg_dispatcher.py,
+py_compile (safe, без .pyc в дереве), маркеры binary-proof 0.9.12 A1/A2/A3/B1/N1.
+Боевой прогон: key_gemma (1.33, единственный shell-контур), MANIFEST_0912_stage2.json ok=true.
+STAGE3 (сборка 2 exe + зеркала :8017/hive_singlefile_0912/ + MinIO peers/alfa/ + git v012): key_gemma.
+STAGE4 (приёмка): key_qwen27b; закрытие HTQ: alfa.

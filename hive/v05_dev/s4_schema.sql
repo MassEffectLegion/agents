@@ -1,0 +1,23 @@
+-- s4_schema.sql — beechat v0.5.0 (199251a8 S4, bravo c280). ДOKУМЕНТ свежей схемы.
+-- ВНИМАНИЕ: ALTER TABLE нельзя повторять (sqlite) — ИСПОЛНЯЕТСЯ s4_usage_task_migration.apply_s4,
+-- этот файл — только эталон "что должно быть после apply_s4 + s4_pricing.ensure_schema".
+--
+-- Добавлено к v2 (schema_v2.sql) расширением S4:
+--
+--   usage.task_id TEXT           -- мост usage->task (nullable; idx_usage_task)
+--   usage.cost_rub REAL          -- цена шага, ₽ (пишет s4_pricing.record_step_cost)
+--   INDEX idx_usage_task ON usage(task_id)
+--   TABLE session_task(session_id TEXT PRIMARY KEY, task_id INTEGER REFERENCES task_queue(id))
+--   TABLE models_price(model TEXT PRIMARY KEY, in_rub_per_1m REAL NOT NULL,
+--                      out_rub_per_1m REAL NOT NULL, cached_rub_per_1m REAL,
+--                      currency TEXT NOT NULL DEFAULT 'RUB',
+--                      source TEXT, updated_at TEXT)
+--   schema_meta.s4_schema_version = '3'
+--
+-- НЕ меняется:
+--   * v1 schema.sql (usage без task_id/cost_rub) — исходник для новых БД v1;
+--   * v05_dev/schema_v2.sql — чужой файл (owner=key_gemma); S4 идёт отдельным модулем.
+--
+-- Формула цены (совпадает с beegate-биллингом, RAG alfa rest128):
+--   cost_rub = (in - cached) * in_r  +  cached * cached_r  +  out * out_r
+--   где *_r = цена_₽_за_млн * 1e-6.  Кэш — по сниженной ставке.

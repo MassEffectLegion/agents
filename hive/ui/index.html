@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>hive Client</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Экран настроек -->
+  <div id="settings-screen" class="screen">
+    <div class="settings-card">
+      <h1>hive Client</h1>
+      <p class="sub">Подключение к OpenAI-совместимому API (aihive / dfcloud)</p>
+
+      <label>API URL</label>
+      <input id="api-url" type="text" placeholder="https://api.example.com/v1">
+
+      <label>API-токен</label>
+      <div class="token-row">
+        <input id="api-token" type="password" placeholder="sk-... (не сохраняется в лог)">
+        <button id="toggle-token" title="Показать/скрыть">👁</button>
+      </div>
+      <p id="token-hint" class="hint"></p>
+
+      <div class="settings-actions">
+        <button id="btn-test" class="btn-secondary">Проверить соединение</button>
+        <button id="btn-save" class="btn-primary">Сохранить и продолжить</button>
+      </div>
+      <p id="settings-msg" class="msg"></p>
+      <p id="config-path" class="hint"></p>
+    </div>
+  </div>
+
+  <!-- Основной экран -->
+  <div id="main-screen" class="screen hidden">
+    <header class="topbar">
+      <span class="brand">hive</span>
+      <span id="status-line" class="status-line"></span>
+      <button id="btn-settings" class="btn-ghost" title="Настройки">⚙</button>
+    </header>
+
+    <!-- Вкладки: Чат / Агент (S4, f4469eda) -->
+    <nav class="tabs">
+      <button class="tab active" data-tab="chat">Чат</button>
+      <!-- 0.8.1 (R1, HR 1fe4d90e): вкладка «Агент» убрана (агент управляется
+           через вкладку «Задачи» и секции настроек) -->
+      <button class="tab" data-tab="settings">Настройки</button>
+      <button class="tab" data-tab="tasks">Задачи</button>
+      <!-- 0.9.1 (HR 2deffcc6): Беклог и Архив — отдельные вкладки -->
+      <button class="tab" data-tab="backlog">Беклог</button>
+      <button class="tab" data-tab="archive">Архив</button>
+    </nav>
+
+    <div id="tab-chat" class="tab-panel">
+    <div class="layout">
+      <!-- Левая панель: модели -->
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <span>Модели</span>
+          <button id="btn-refresh-models" class="btn-ghost" title="Обновить">⟳</button>
+        </div>
+        <ul id="model-list" class="model-list"></ul>
+        <div class="sidebar-foot">
+          <button id="btn-new-session" class="btn-secondary full">Новая сессия</button>
+        </div>
+      </aside>
+
+      <!-- Центр: чат -->
+      <main class="chat-area">
+        <div id="chat-log" class="chat-log"></div>
+        <div id="attachments" class="attachments"></div>
+        <div class="composer">
+          <button id="btn-attach" class="btn-ghost" title="Прикрепить картинку">📎</button>
+          <textarea id="chat-input" rows="1" placeholder="Сообщение... (Enter — отправить, Shift+Enter — перенос)"></textarea>
+          <button id="btn-stop" class="btn-danger hidden">Stop</button>
+          <button id="btn-retry" class="btn-ghost hidden" title="Повторить">↻</button>
+          <button id="btn-send" class="btn-primary">Отправить</button>
+        </div>
+      </main>
+
+      <!-- Правая панель: генерация + чекер -->
+      <aside class="rightbar">
+        <div class="panel">
+          <h3>Генерация картинок</h3>
+          <label>Gen-модель</label>
+          <input id="gen-model" type="text" value="qwen-image-2.1-turbo-df">
+          <label>Промпт</label>
+          <textarea id="gen-prompt" rows="2" placeholder="Опишите картинку..."></textarea>
+          <div class="row">
+            <select id="gen-size">
+              <option>1024x1024</option>
+              <option>512x512</option>
+              <option>768x768</option>
+            </select>
+            <button id="btn-gen" class="btn-primary">Сгенерировать</button>
+          </div>
+          <div id="gen-result" class="gen-result"></div>
+        </div>
+        <div class="panel">
+          <h3>Транскрипция аудио (whisper)</h3>
+          <label>Аудио-файл (wav/mp3, до 25 МБ)</label>
+          <input id="tr-file" type="file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm">
+          <label>Модель распознавания</label>
+          <input id="tr-model" type="text" value="whisper-large-v3-df">
+          <div class="row">
+            <button id="btn-transcribe" class="btn-primary">Распознать</button>
+          </div>
+          <div id="tr-result" class="gen-result"><span class="hint">текст появится здесь после распознавания</span></div>
+        </div>
+
+        <div class="panel">
+          <h3>Модель-чекер</h3>
+          <label class="check"><input id="chk-gen" type="checkbox"> проверять gen (дорого)</label>
+          <button id="btn-checker" class="btn-secondary full">Проверить все модели</button>
+          <div id="checker-progress" class="hint"></div>
+          <div class="checker-table-wrap">
+            <table id="checker-table" class="checker-table">
+              <thead><tr><th>Модель</th><th>chat</th><th>vision</th><th>gen</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </aside>
+    </div>
+    </div><!-- /tab-chat -->
+
+    <!-- 0.8.1 (R1, HR 1fe4d90e): вкладка «Агент» удалена. Все её функции
+         перенесены/уже есть: модель и RAG — «Настройки», инструменты/интеграции —
+         «Настройки», запуск задач агента — вкладка «Задачи» (очередь + доска).
+         Настройки режима: раздел «Режим работы агента (актуальный)». -->
+
+
+    <!-- v0.5.2 (1f2e9eab): экран «Задачи» (п.5 приёмки 199251a8) — очередь задач с
+         выбором уровня, вопросы агента, подтверждение закрытия человеком, история
+         действий и состояние сна. Бэкенд: v05_dev/kg_queue.py через UI-мост task_*
+         (agent_tab.py). Классы берём у вкладки «Настройки» (agent-wrap/settings-sec),
+         своей разметки в этом UI нет. -->
+    <div id="tab-tasks" class="tab-panel hidden">
+      <div class="agent-wrap">
+        <div id="tk-broken" class="settings-broken hidden"></div>
+        <div class="settings-grid">
+          <section class="settings-sec">
+            <h3>Новая задача <button id="tk-refresh" class="btn-ghost" type="button"
+                 title="Обновить">⟳</button><span id="tk-count" class="hint"></span></h3>
+            <label>Название <input id="tk-title" type="text"
+                   placeholder="напр. собрать отчёт за неделю"></label>
+            <label>Текст задачи <textarea id="tk-prompt" rows="3"
+                   placeholder="что агент должен сделать, подробно"></textarea></label>
+            <label>Уровень работы
+              <select id="tk-level">
+                <option value="basic">базовый — 1 агент, 1 модель</option>
+                <option value="mid">средний — 1 агент, 2 модели (проверка качества)</option>
+                <option value="high">высокий — 3 агента + воркеры</option>
+              </select></label>
+            <!-- 0.9.7 F3 (d7152571, жалоба 4): выбор воркеров при создании задачи -->
+            <label>Воркеров (саб-агенты finish_task)
+              <input id="tk-workers" type="number" min="0" max="2" value=""
+                     placeholder="как в режиме" title="пусто = как в «Режиме работы агента»; базовый: 0–2; средний: 0–4; высокий: 0–4 либо рой доп-агентов"></label>
+            <label class="check" id="tk-extra-team-row" style="display:none">
+              <input id="tk-extra-team" type="checkbox">
+              рой доп-агентов (клоны моделей основных агентов; третья БД)</label>
+            <!-- 0.9.4 (SOW HR 1ffb7aa0): поле «Модель для задачи» удалено;
+                 модель агента задаётся в «Режиме работы агента» (Настройки). -->
+<div class="tk-row">
+              <label>Приоритет (1 выше) <input id="tk-priority" type="number" min="1" max="9" value="5"></label>
+              <label>Отложить до (ISO, пусто = сразу) <input id="tk-sched" type="text"
+                     placeholder="2026-12-25T15:00:00+00:00"></label>
+            </div>
+            <div class="tk-row">
+              <label>Бюджет ₽ <input id="tk-cost" type="number" step="0.01" min="0" placeholder="50"></label>
+              <label>Лимит минут <input id="tk-min" type="number" min="1" placeholder="40"></label>
+            </div>
+            <div class="tk-row">
+              <button id="tk-add" class="btn-primary" type="button">Поставить в очередь</button>
+              <span id="tk-engine" class="hint">движок: …</span> <button id="tk-engine-start" class="btn-secondary" type="button" title="Поднять движок peer-2-peer (диспетчер задач)">▶ движок</button>
+        <button id="tk-wake" class="btn-secondary" type="button"
+                      title="снять агента со сна">Разбудить</button>
+              <span id="tk-hint" class="hint"></span>
+            </div>
+            <div id="tk-sleep" class="hint"></div>
+          </section>
+
+          <section class="settings-sec">
+            <h3>Вопросы агента <span class="hint">— без ответа задача не продолжится</span></h3>
+            <div id="tk-questions"><span class="hint">нет открытых вопросов</span></div>
+          </section>
+
+<section class="settings-sec tk-wide">
+            <h3>Доска задач <span class="hint">— «Закрыть ✓» ставит done только по Вашему решению</span></h3>
+            <table class="tk-board">
+              <thead><tr>
+                <th>#</th><th>задача</th><th>уровень</th><th>статус</th><th>приор.</th>
+                <th>шагов</th><th>вопр.</th><th>₽</th><th>время</th><th>запланирована</th><th></th>
+              </tr></thead>
+              <tbody id="tk-board"><tr><td colspan="11" class="hint">очередь пуста</td></tr></tbody>
+            </table>
+            <div id="tk-history" class="tk-history hidden"></div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <!-- 0.9.1 (HR 2deffcc6): вкладка «Беклог» -->
+    <div id="tab-backlog" class="tab-panel hidden">
+      <div class="agent-wrap">
+        <div class="settings-grid">
+          <section class="settings-sec tk-wide">
+            <h3>Беклог задач <span class="hint">— общий пул (агенты и человек); «В работу» переносит на доску</span></h3>
+            <div class="tk-row">
+              <label>Название <input id="bl-title" type="text" placeholder="идея / задача в пул"></label>
+              <label>Источник <input id="bl-source" type="text" value="human" title="human или agent:имя"></label>
+              <button id="bl-add" class="btn-primary" type="button">В беклог</button>
+              <span id="bl-hint" class="hint"></span>
+            </div>
+            <table class="tk-board">
+              <thead><tr>
+                <th>#</th><th>задача</th><th>уровень</th><th>приор.</th><th>источник</th><th>создана</th><th></th>
+              </tr></thead>
+              <tbody id="tk-backlog"><tr><td colspan="7" class="hint">беклог пуст</td></tr></tbody>
+            </table>
+            <div class="hint">Вкладка «Задачи» показывает только оперативные/рабочие задачи (доска);
+              идеи и отложенное живут здесь, история — во вкладке «Архив».</div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <!-- 0.9.1 (HR 2deffcc6): вкладка «Архив» -->
+    <div id="tab-archive" class="tab-panel hidden">
+      <div class="agent-wrap">
+        <div class="settings-grid">
+          <section class="settings-sec tk-wide">
+            <h3>Архив задач <span class="hint">— выполненные/отменённые + зависшие вопросы &gt;24ч; история по периодам</span></h3>
+            <div class="tk-row">
+              <label>Период (ГГГГ-ММ) <input id="ar-period" type="text" placeholder="2026-12"></label>
+              <button id="ar-refresh" class="btn-ghost" type="button">⟳ Обновить</button>
+              <span id="ar-hint" class="hint"></span>
+            </div>
+            <table class="tk-board">
+              <thead><tr>
+                <th>#</th><th>тип</th><th>задача</th><th>статус</th><th>создана</th><th>завершена</th>
+              </tr></thead>
+              <tbody id="tk-archive"><tr><td colspan="6" class="hint">архив пуст</td></tr></tbody>
+            </table>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <!-- v0.5.0 (199251a8): вкладка «Настройки» — единый экран (S2/S7, kg_settings) -->
+    <div id="tab-settings" class="tab-panel hidden">
+      <div class="agent-wrap">
+        <div id="settings-root" class="settings-root">
+          <div id="settings-broken" class="settings-broken hidden"></div>
+          <div class="settings-grid">
+            <details class="settings-acc"><summary>Модель API</summary><section class="settings-sec">
+              <h3>Модель API</h3>
+              <label>API URL <input id="set-api-url" type="text" placeholder="https://api…/v1"></label>
+              <label>Токен <span id="set-token-mask" class="hint"></span>
+                <input id="set-token" type="password" placeholder="пусто = не менять"></label>
+              <!-- 0.8.1 (R6, HR 1fe4d90e): «Модель (чат)» убрана — чат доступен
+                   по всем моделям, выбор модели у чата на первом экране -->
+            </section></details>
+            <details class="settings-acc"><summary>Каталоги и БД</summary><section class="settings-sec">
+              <h3>Каталоги и БД</h3>
+              <label>Каталог работы <input id="set-workdir" type="text" placeholder="путь к каталогу"></label>
+              <button id="set-workdir-pick" class="btn-ghost" type="button">… выбрать</button>
+              <label>sqlite (пусто = config-каталог) <input id="set-sqlite" type="text"></label>
+              <label>суб-БД саб-агентов (пусто = авто <span dir="ltr">&lt;основная&gt;_sub.db</span>) <input id="set-subdb" type="text"></label>
+              <div class="hint">0.8.5 P1: основные агенты и саб-агенты пишут в РАЗНЫЕ sqlite-файлы — без гонки записи.
+                «Инициализировать БД» создаёт все схемы/таблицы в выбранном каталоге сразу
+                (основная + суб-БД), бэкап существующих делается автоматически.</div>
+              <button id="set-db-init" class="btn-secondary" type="button shock-initdb">⚙ Инициализировать БД</button>
+            </section></details>
+
+            <details class="settings-acc"><summary>Режим работы агента (актуальный)</summary>
+              <!-- 0.9.2 (SOW, HR 7dbba4eb): блок «Логика работы агентов» убран;
+                   чистый peer-2-peer зашит в бэкенде, текст здесь → кратко. -->
+              <div class="hint">Все агенты работают в peer-2-peer (как в БД основного контура):
+                любой агент берёт задачу, остальные — мониторят и ревьюят через почту в БД.
+                Лимит открытых задач упразднён (диспетчер исполняет по уровню:
+                basic 1 / mid 2 / high 3 одновременно). Пауза — кнопкой ⏸ на доске задач.
+                Полное описание — в README релиза.</div><section class="settings-sec">
+              <h3>Режим работы агента (актуальный)</h3>
+              
+              <div class="hint">уровень, модели ролям, воркеры, логика, профиль промптов.
+ Кнопка «Сохранить режим» пишет level_opts в config.json (0.7.1: перенесено из вкладки Агент).</div>
+          <!-- 0.6.1 (079a96cf R1/R2/R3/R5/R6): РЕЖИМ РАБОТЫ (level_opts) -->
+          <details id="agent-mode-adv" class="adv-limits" open>
+            <summary class="hint">режим работы: уровень, модели по ролям, воркеры, логика</summary>
+            <div class="agent-row">
+              <label>Уровень</label>
+              <select id="agent-level-mode" title="basic: 1 агент; mid: 2 модели (проверка качества); high: 3 peer + координатор">
+                <option value="basic">базовый (ALPHA)</option>
+                <option value="mid">средний (ALPHA + BRAVO)</option>
+                <option value="high">высокий — рой (ALPHA/BRAVO/CHARLIE + DELTA)</option>
+              </select>
+              <!-- 0.9.8 S5 (0b330c39): ручное имя агента (пусто = НАТО) -->
+              <label class="mode-cell" title="имя основного агента; пусто — автNombre из классификации НАТО">имя <input id="agent-custom-name" type="text" maxlength="24" placeholder="пусто = НАТО"></label>
+<!-- 0.8.1 (R5, HR 1fe4d90e): «роль» убрана — конфликтовала с
+                   «Логикой работы агентов» (serial/peer2peer) -->
+            </div>
+            <div class="agent-row">
+              <!-- 0.9.1 (HR 2deffcc6): каждый select в СВОЁМ label — видимость per-слот
+                   (раньше sibling-структура ломала applyModeVisibility: скрывался весь ряд). -->
+              <label class="mode-cell">агент ALPHA · модель <select id="agent-m-agent" class="mode-model"></select></label>
+              <label class="mode-cell">агент BRAVO · проверка (mid) <select id="agent-m-agent-b" class="mode-model"></select></label>
+              <label class="mode-cell">координатор DELTA (high) <select id="agent-m-coordinator" class="mode-model"></select></label>
+              <label class="mode-cell">воркеры · модель <select id="agent-m-worker" class="mode-model"></select>
+              <span title="0.9.8 S4: модель саб-исполнителей (0/2/4) на любом уровне">(0/2/4)</span></label>
+            </div>
+            <div class="agent-row">
+              <label class="check"><input id="agent-workers" type="checkbox"> воркеры</label>
+              <label class="mode-cell">штук <select id="agent-workers-count">
+                <option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option>
+              </select></label>
+              <label class="mode-cell">режим <select id="agent-workers-mode">
+                <option value="parallel">параллельно</option>
+                <option value="sequential">последовательно</option>
+              </select></label>
+             <!-- KG_S6_SUBTEAM (0.8.5 high: доп-команда 3|5 вместо воркеров) -->
+             <label class="check"><input id="agent-subteam" type="checkbox"> рой дополнительных агентов</label>
+             <label class="mode-cell">состав роя <select id="agent-subteam-size">
+               <option value="3">3 — ALPHA коорд + BRAVO исполн + ECHO ревью</option>
+               <option value="5">5 — ALPHA коорд + BRAVO/CHARLIE/DELTA исполн + ECHO ревью</option>
+             </select></label>
+             <!-- 0.9.1 (HR 2deffcc6): фиксация «доп-команда копирует модели основных агентов» -->
+             <label class="mode-cell">режим роя <select id="agent-subteam-mode" title="параллельно: все члены команды работают одновременно; последовательно: по очереди">
+               <option value="parallel">параллельно</option>
+               <option value="sequential">последовательно</option>
+             </select></label>
+             <div id="agent-subteam-models-note" class="hint"></div>
+             <!-- 0.9.6 (d7152571 P0-H2, W3C-096): доп-рой extra_team — отдельный
+                  рой в ТРЕТЬЕЙ БД extra.sqlite (триада main/workers/extra).
+                  XOR с «рой доп-агентов» (sub_team): включение одного снимает
+                  другое (и на бэкенде kg_level_opts). -->
+             <label class="check"><input id="agent-extra" type="checkbox"> доп-рой (в extra.sqlite)</label>
+             <label class="mode-cell">состав доп-роя <select id="agent-extra-size">
+               <option value="3">3</option>
+               <option value="5">5</option>
+             </select></label>
+             <div id="agent-extra-note" class="hint">доп-рой пишет в отдельную БД (extra.sqlite); взаимоисключающ с «рой дополнительных агентов»</div>
+
+              <label>профиль промптов</label>
+              <select id="agent-prompts-yaml"><option value="">— нет (по задаче)</option></select>
+              <span class="mode-cell"><button id="agent-mode-save" class="btn-secondary" type="button"
+                      title="Записать режим работы (level_opts) в config.json">💾 Сохранить режим</button></span>
+              <span id="agent-mode-hint" class="hint"></span>
+            </div>
+          </details>
+            </section></details>
+            <section class="settings-sec" id="set-rag-card">
+              <h3>Поиск по документам (RAG) и rerank — опция</h3>
+              <label class="check"><input id="agent-rag" type="checkbox" checked> включить RAG (агент ищет по базе знаний)</label>
+              <label>top_k (1..5) <input id="agent-rag-topk" type="number" min="1" max="5" value="5"></label>
+              <label>модель эмбеддингов (пусто = из базы/по умолчанию)
+                <input id="agent-rag-model" type="text" placeholder="qwen3-embedding-8b-df"></label>
+              <label class="check"><input id="agent-rerank" type="checkbox"> включить rerank (пересортировка находок)</label>
+              <label>модель rerank (пусто = по умолчанию)
+                <input id="agent-rag-rerank-model" type="text" placeholder="bge-reranker-df"></label>
+              <label>отдельный сервер RAG (пусто = как у агента)
+                <input id="agent-rag-api" type="text" placeholder="https://…/v1"></label>
+              <div class="hint">Агент сам создаёт векторную таблицу в своей БД; здесь можно
+ переопределить модели/сервер для своей базы или выбрать свои модели. Сохранение — кнопка ниже.</div>
+              <button id="agent-rag-save" class="btn-secondary" type="button">💾 Сохранить RAG-настройки</button>
+              <span id="agent-rag-hint" class="hint"></span>
+            </section>
+<!-- 0.8.1 (R3, HR 1fe4d90e): устаревшая секция «Режим работы (S7)»
+                   (слоты 0.5.2) удалена; актуальный режим — «Режим работы агента». -->
+            
+            <details class="settings-acc" open><summary>Цикл longlive (основные агенты)</summary><section class="settings-sec">
+              <h3>Цикл longlive</h3>
+              <!-- 0.9.4 (SOW HR 1ffb7aa0): основные агенты — longlive: шаги намеренно
+                   не в памяти рестарта; вместо лимита шагов/токенов — ПОРОГ рестарта
+                   цикла: агент сам перезапускает цикл (с чистым контекстом), когда
+                   израсходован заданный процент окна контекста модели. -->
+              <label>Рестарт цикла при загрузке контекста, % <span class="hint">(1–99; пусто = 80)</span>
+                <input id="set-cycle-percent" type="number" min="1" max="99" placeholder="80"></label>
+              <label>Доп. порог рестарта по токенам <span class="hint">(пусто = выкл)</span>
+                <input id="set-cycle-tokens" type="number" min="0" placeholder="например 150000"></label>
+            </section></details>
+            <details class="settings-acc"><summary>Лимиты воркеров (finish-задачи)</summary><section class="settings-sec">
+              <h3>Лимиты (finish_task: воркеры и саб-агенты)</h3>
+              <!-- v0.5.2 (1f2e9eab s4, GO Q3): лимиты = доп. опция, по умолчанию
+                   ВЫКЛЮЧЕНЫ. 0.9.4: касаются ТОЛЬКО воркеров/finish-задач, т.к.
+                   основные агенты — longlive без лимита шагов. -->
+              <label class="check"><input id="set-limits-on" type="checkbox">
+                применять лимиты (по умолчанию выключены)</label>
+              <label>Макс. шагов <input id="set-max-steps" type="number" min="1" max="500"></label>
+              <label>Макс. токенов <input id="set-max-tokens" type="number" min="256" max="200000"></label>
+              <label>Бюджет, руб/задачу (пусто = без лимита) <input id="set-max-cost" type="number" min="0"></label>
+              <label>Бюджет, мин/задачу (пусто = без лимита) <input id="set-max-minutes" type="number" min="0"></label>
+              <label class="check"><input id="set-readonly" type="checkbox"> read-only режим</label>
+            </section></details>
+            <details class="settings-acc"><summary>Интеграции</summary><section class="settings-sec">
+              <h3>Интеграции</h3>
+              <div id="set-integrations"></div>
+            </section></details>
+            <details class="settings-acc"><summary>Инструменты агента</summary><section class="settings-sec">
+              <h3>Инструменты агента</h3>
+              <label class="check"><input id="set-tools-all" type="checkbox"> разрешить все</label>
+              <div id="set-tools-list" class="agent-tools-list"></div>
+              <h3>Опасные действия <span class="hint">(подтверждения инструментов)</span></h3>
+              <div class="agent-row">
+                <select id="agent-policy" title="Что делать, когда агент просит разрешить опасное действие"></select>
+                <label>ждать ответ, с</label>
+                <input id="agent-confirm-timeout" type="number" min="0" max="3600" step="10" value="120"
+                       title="0 — ждать бессрочно (как в v0.3.3)">
+                <button id="agent-policy-save" class="btn-secondary" type="button">Сохранить</button>
+                <span id="agent-policy-hint" class="hint"></span>
+              </div>
+              <!-- ka_g30_policy (HR 7c5d69b0): панель «Опасные действия» возвращена из
+                   вкладки «Агент» (удалена 0.8.1 HR 1fe4d90e R1, в Настройки не перенесли) -->
+              <h3>Созданные инструменты (гейт человека)</h3>
+              <div id="set-tools-pending"></div>
+              <h3>Расширения: MCP-серверы <span class="hint">0.9.3 (47aa6c4c): конфиг в config.json → «mcp» (см. config.example.json); включение/выключение и перезапуск — здесь; вызов любого MCP-инструмента агентом — только через подтверждение человека</span></h3>
+              <div id="set-mcp-servers"></div>
+              <h3>Расширения: НАВЫКИ <span class="hint">0.9.3 (47aa6c4c): YAML-файлы skills/*.yaml рядом с config.json (поставляемые — v05_dev/skills); активный навык добавляет свой промпт к системному и может сузить инструменты (tools_allow/levels); загрузка проходит danger-сканер</span></h3>
+              <div id="set-skills"></div>
+
+            </section></details>
+          </div>
+        </div>
+        <!-- 0.8.1 (R2/R7, HR 1fe4d90e): панель сохранения — sticky сверху справа,
+             видна при любой высоте окна -->
+        <div class="settings-actions-bar sticky-top">
+          <span class="bar-title">Настройки</span>
+          <button id="set-apply" class="btn-primary" type="button">Применить (черновик)</button>
+          <button id="set-save" class="btn-primary" type="button">💾 Сохранить в config.json</button>
+          <button id="set-repair" class="btn-ghost" type="button">Починить config.json</button>
+          <span id="set-status" class="hint"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="copy.js"></script>
+  <script src="debug_log.js"></script>
+  <script src="app.js"></script>
+  <script src="agent.js"></script>
+  <div id="agent-feed" class="agent-feed hidden"></div>
+</body>
+</html>

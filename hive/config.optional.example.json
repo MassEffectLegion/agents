@@ -1,0 +1,15 @@
+{
+  "_COMMENT": "НЕОБЯЗАТЕЛЬНЫЕ секции. Клиент и sqlite-агент работают БЕЗ этого файла: агент по умолчанию использует локальный hive.db (sqlite). PostgreSQL нужен ТОЛЬКО инструментам агента query_postgres_local / list_postgres_tables / get_table_schema / bulk_insert_to_postgres; SSH — инструментам execute_ssh_command*. Пустые секции = инструменты вернут «конфиг не задан» и агент продолжит работу без них.",
+  "postgres": {
+    "host": "",
+    "port": 5432,
+    "db": "",
+    "user": "",
+    "password": ""
+  },
+  "db_api_url": "",
+  "ssh": {
+    "default_home_host": "",
+    "servers": []
+  }
+}

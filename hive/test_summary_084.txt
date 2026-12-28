@@ -1,0 +1,34 @@
+Гейт-приёмка hive 0.8.4 (test_release_v052.py, pre+post, 27.12 2026, staging_084):
+
+== фаза pre: исходники/окружение ==
+  PASS syntax 3 files compiled
+  PASS spec:hive_client.spec gui_hiddenimports | port P0 alfa 4736a782
+  PASS spec:hive_client.spec datas v05_dev+kg_prompts
+  PASS spec:hive_client.spec console-flag correct
+  PASS spec:hive_client_console.spec gui_hiddenimports
+  PASS spec:hive_client_console.spec datas v05_dev+kg_prompts
+  PASS spec:hive_client_console.spec console-flag correct
+  PASS APP_VERSION == 0.8.4 (из исходника)
+  PASS tkinter-fallback warning (port alfa P1)
+  PASS 0.8.1 tabs == 3 (no agent tab)
+  PASS 0.8.1 accordions == 7 + sticky bar
+  PASS 0.8.1 S7 removed (html+js)
+  PASS 0.8.1 no chat-model select + no role
+  PASS 0.8.1 orchestration + level_opts alive
+  PASS prompts/*.yaml present (7) | 7/7
+  PASS build env .buildenv (pyinstaller+webview) | venv py3.14 + pyinstaller 6.22.3 + pywebview 6.2.1
+== фаза post: собранный exe ==
+  PASS exe exists: hive_client_console.exe
+  PASS TOC hive_client_console.exe: состав полный | miss=none size=26.4MB
+  PASS version hive_client_console.exe == 0.8.4 | hive_client 0.8.4
+  PASS exe exists: hive_client.exe
+  PASS TOC hive_client.exe: состав полный | miss=none size=26.4MB
+ PASS version hive_client.exe == 0.8.4 | hive_client 0.8.4
+ PASS frozen agent-selftest >=12 PASS / 0 FAIL | rc=0 summary=14 PASS, 1 SKIP, 0 FAIL
+PASS=23 FAIL=0 SKIP=0
+
+Доп. регресс интеграции (не входит в гейт): R1-тест key_alfa 11/11; R2-тест test_r2_board_v4 8/0;
+8 сьютов: mode_slots 29/0, tasks_ui 56/0, ui_bridge 54/0, level_opts 20/0, queue_v2 34/0,
+store_bootstrap 20/0, dispatcher_m4 28/0, dispatcher_m2 69/0. Сборка: build084.bat (onefile CLI,
+GUI-стек тащат static imports + contrib-hooks 2026.11 pywebview), спеки после сборки восстановлены
+родные 0.8.1 (sha client=0f966d128885f5a1, console=44c3b471161dcfc7) — контракт гейта соблюдён.

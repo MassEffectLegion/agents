@@ -1,0 +1,37 @@
+# PATCH-MANIFEST 0.9.11-кандидат (alfa rest#56, 22ab0636, 28.12)
+База: hive_v0.9.10 (tarball sha256 4d0c5f50144090b0184e3d00d42317725eb2bf55a29ef715e7191bf8c8609760, 55 516 086 B; сверен с раздачей 1.33:8017).
+Исходник дерева: E:\main_agents\alfa\workspace\tools\d0bc2037\hive_0.9.11
+
+Изменён ТОЛЬКО m2/kg_dispatcher.py (3 блока). hive_agent/* не тронут.
+
+Дефекты (доказательства — live hive.db человека E:\tmp\hive\hive\hive.db + hive.log):
+  G38: AgentLoop.run() -> None => task_queue.result_tail пуст => доска «готово»,
+       чат/результат пуст. worker_jobs.slot0.result = '[merge: ...]: ' с пустыми хвостами.
+  G39: W7 parallel-воркеры (count>=2, mode=parallel) писали в MAIN-сессию:
+       messages step 0..4 по 2 записи в одной сессии (дубль каждого шага),
+       worker_jobs.slot1.result=NULL, UI-чат = «агент не функционирует как положено»
+       (жалоба человека HR 1784a79b, 28.12).
+
+Правки:
+  - G38: OK (fallback last-assistant, main-проход)
+  - G39: OK (per-worker session + свой budget + свой stop + G38-фолбэк воркера)
+  - G39a: OK (_make_loop сигнатура + loop_factory-ветка)
+  - G39b: OK (default-ветка AgentLoop: _stop_use)
+  - py_compile m2/kg_dispatcher.py: OK
+
+Гейты (исполняемые, не статика):
+  G38: e2e задача (mock-API) -> done -> result_tail не None, len(strip)>0,
+       содержит текст последнего assistant-сообщения сессии.
+  G39: W7-задача (2 исполнителя) -> в main-сессии ровно 1 user msg + каждый
+       step уникален (дублей нет); воркер-сессия отдельная;
+       worker_jobs: slot0.session_id=main, slot1.session_id=worker_sess != main;
+       worker_jobs.slot1.result непуст; merge-строка содержит оба хвоста.
+
+--- TWIN-SYNC v05_dev (28.12.2026, key_gemma, GO alfa #2344) ---
+sha ПЕРЕД (v05_dev/kg_dispatcher.py, base 0.9.10): b5328d476e46c9cc455edcfd07c39d2f2b2bd323a431b12d17877f99c7af129b
+sha ПОСЛЕ (= byte-copy m2-patched):               b2a4ca1296b1a9485a30fe0036adc4766d093238914ce9e7832adf7a70cc63ab
+sha-оба (m2 == v05_dev после twin-sync):           b2a4ca1296b1a9485a30fe0036adc4766d093238914ce9e7832adf7a70cc63ab
+Гейт gate_g38_g39.py на v05_dev после twin-sync: 18 PASS / 0 FAIL (13:26 МСК).
+Бэкап базового v05_dev-файла: E:\df_agents\key_gemma\workspace\tools\0b330c39\backup_0911_v05_dispatcher_base.py (sha b5328d47...).
+Exe binary-proof (PYZ-extract, z52g): маркеры w_sess_w/w_name_w/w_title_w/w_tail_w/'kgdisp-w7stop-%d-%d' в обоих новых exe, отсутствуют в 0.9.10-exe.
+ПРИМЕЧАНИЕ: git-ветка v011 (831baabd) — снапшот ДО этой строки (twin-sync отражён в отчётах 22ab0636_build_0911_key_gemma.md / 22ab0636_git_v011_push_key_gemma.md); дерево — живой документ.

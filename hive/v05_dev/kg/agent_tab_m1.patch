@@ -1,0 +1,157 @@
+--- a/agent_tab.py
++++ b/agent_tab.py
+@@ -214,6 +214,7 @@
+         self._granted_session = set()
+         # v0.5.0 (199251a8): ленивый кэш сервисов UI-моста (settings/tools)
+         self._ui_v05 = {}
++        self._queue = None          # M1 (0.6.0): Queue(db) задачи, взятой из очереди
+ 
+     # -- служебное ---------------------------------------------------------- #
+     def _cfg_dir(self):
+@@ -439,15 +439,37 @@
+     # -- управление --------------------------------------------------------- #
+-    def start(self, model, workdirs, task, extra=None):
++    def start(self, model, workdirs, task, extra=None, task_id=None):
+         _ensure_agent()
+         if not HAVE_AGENT:
+             return {"ok": False, "message": "пакет beechat_agent не найден: %s"
+                     % AGENT_IMPORT_ERROR}
+         if self._thread and self._thread.is_alive():
+             return {"ok": False, "message": "агент уже работает — нажмите Stop"}
+         if not workdirs:
+             return {"ok": False, "message": "добавьте хотя бы один каталог (workdirs)"}
++        # M1 (0.6.0): task_id (аргумент или extra["task_id"]) -> очередь как
++        # единственный вход (claim_task/claim_next + lease). Без task_id —
++        # поведение 0.5.x побайтово: очередь не вызывается, budget=None, 1 поток.
++        extra = dict(extra or {})
++        queue_obj = None
++        queue_row = None
++        if _m1_has_task_id(extra, task_id):
++            try:
++                queue_obj = _m1_make_queue(extra)
++            except Exception as e:  # noqa: BLE001
++                return {"ok": False,
++                        "message": "очередь недоступна: %s: %s" % (type(e).__name__, e)}
++            queue_row, q_msg = _m1_resolve_queue_entry(
++                extra, task_id, queue_obj,
++                worker_id=_m1_worker_id(), lease_sec=_m1_lease_sec(extra))
++            if q_msg:
++                return {"ok": False, "message": q_msg}
++            if queue_row is not None:
++                extra["task_id"] = str(queue_row.get("id"))
++                if not (task or "").strip():
++                    task = str(queue_row.get("prompt") or "")
++        self._queue = queue_obj
+         if not (task or "").strip():
+             return {"ok": False, "message": "пустая задача"}
+         try:
+             cfg = self._build_agent_cfg(model, workdirs, extra or {})
+             self._store = Store(self._db_path(cfg))
+@@ -474,8 +474,15 @@
+             self.svc.log("agent started: model=%s session=%s workdirs=%d"
+                          % (cfg.model, self._session_id, len(cfg.workdirs)))
+-            return {"ok": True, "session_id": self._session_id}
++            return {"ok": True, "session_id": self._session_id,
++                    "task_id": (extra or {}).get("task_id")}
+         except Exception as e:  # noqa: BLE001
+             self._status = "error"
+             self._last_error = str(e)
+             self.svc.log("agent start failed: %s" % e, "ERROR")
++            if (extra or {}).get("task_id") and self._queue is not None:
++                try:
++                    self._queue.finish(int(extra["task_id"]), "failed",
++                                       error="agent start: %s" % e)
++                except Exception:  # noqa: BLE001
++                    pass
+             return {"ok": False, "message": str(e)}
+@@ -718,10 +718,88 @@
+ # JsApi-мост: agent_* методы (monkey-patch, без правки beechat_client.py)
+ # --------------------------------------------------------------------------- #
+ 
+-def _js_agent_start(self, model, workdirs, task, config=None):
+-    return self.svc.agent.start(model, workdirs, task, config or {})
++# --- M1 (0.6.0): очередь как единственный вход (см. agent_api_m1.py) ------- #
++def _m1_has_task_id(config, task_id):
++    """Есть ли task_id (аргумент или config["task_id"]). Пустая строка = нет."""
++    tid = task_id
++    if tid is None and isinstance(config, dict):
++        tid = config.get("task_id")
++    if tid is None:
++        return False
++    return bool(str(tid).strip())
++
++
++def _m1_worker_id():
++    """worker_id процесса для lease: beechat-<host>-<pid>."""
++    try:
++        import socket
++        return "beechat-%s-%d" % (socket.gethostname(), os.getpid())
++    except Exception:  # noqa: BLE001
++        return "beechat-%d" % os.getpid()
++
++
++def _m1_lease_sec(config):
++    """Срок lease в секундах (config["lease_sec"], по умолчанию 300)."""
++    try:
++        v = int((config or {}).get("lease_sec", 300))
++    except (TypeError, ValueError):
++        v = 300
++    return v if v > 0 else 300
++
++
++def _m1_make_queue(config=None):
++    """Queue(db) из v05_dev/kg_queue.py (M1). Бросает ImportError, если слоя нет."""
++    kg_queue = _v05_import("kg_queue")
++    db_path = (config or {}).get("queue_db") or os.path.join(
++        os.path.dirname(os.path.abspath(__file__)), "beechat_agent.db")
++    return kg_queue.Queue(db_path)
++
++
++def _m1_resolve_queue_entry(config, task_id, queue_obj, worker_id=None, lease_sec=300):
++    """Чистый хелпер выбора входа M1. Возврат: (task_row|None, message|None).
++
++    (None, None) -> task_id не передан: путь 0.5.x, очередь НЕ вызывается;
++    (dict, None) -> задача взята из очереди (claim_task / claim_next);
++    (None, str)  -> ошибка очереди (нет задачи / занята / lease) — UI не падает.
++    """
++    tid = task_id
++    if tid is None and isinstance(config, dict):
++        tid = config.get("task_id")
++    if tid is None or not str(tid).strip():
++        return None, None
++    if queue_obj is None:
++        return None, "очередь недоступна (kg_queue не загружен)"
++    tid_s = str(tid).strip()
++    try:
++        if tid_s.lower() == "auto":
++            row = queue_obj.claim_next(worker_id, lease_sec)
++            if not row:
++                return None, "очередь пуста: нет готовых задач (claim_next -> None)"
++            return dict(row), None
++        claim_task = getattr(queue_obj, "claim_task", None)
++        if callable(claim_task):
++            row = claim_task(int(tid_s), worker_id, lease_sec)
++            if not row:
++                return None, ("задача %s не взята: не найдена, уже занята или "
++                              "терминальна" % tid_s)
++            return dict(row), None
++        row = queue_obj.claim_next(worker_id, lease_sec)
++        if not row:
++            return None, "очередь пуста: задача %s не взята" % tid_s
++        row = dict(row)
++        if str(row.get("id")) != tid_s:
++            return None, ("claim_next вернул задачу %s вместо запрошенной %s "
++                          "(claim_task недоступен)" % (row.get("id"), tid_s))
++        return row, None
++    except Exception as e:  # noqa: BLE001
++        return None, "ошибка очереди: %s: %s" % (type(e).__name__, e)
++
++
++def _js_agent_start(self, model, workdirs, task, config=None, task_id=None):
++    """M1: task_id (аргумент или config["task_id"]) -> вход через очередь."""
++    return self.svc.agent.start(model, workdirs, task, config or {}, task_id=task_id)
+ 
+ 
+ def _js_agent_poll(self):
+     return self.svc.agent.poll()
+ 

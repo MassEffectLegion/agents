@@ -1,0 +1,217 @@
+### schema.sql bytes=5594 tables=8
+  messages, notes, rag_chunks, rag_settings, schema_meta, sessions, tool_events, usage
+
+### store.py defs
+  def now_iso() -> str
+  def _load_schema() -> str
+  class Store
+
+### tools/__init__.py defs
+  def _kwargs_wrapper
+  def _load_schemas
+  def openai_schemas
+  def _plugin_tools
+  def reload_plugins
+  def registry
+  def call
+
+### tools.json OK type=list n=1
+  sample: <class 'list'>
+
+### config.py defs
+  def mask_secret(v) -> str
+  def load_config(path
+  class AgentConfig
+
+### config.example.json len=7060 top keys (regex)
+  agent, api_url, browser, chat_model, confluence, env, gen_model, gen_n, gen_size, http, itcrm, jira, max_tokens, plugins, temperature, theme, token, vision_fallbacks, vision_model, zabbix
+  nested(l4): _comment, _comment_allowed_hosts, _comment_auth, _comment_base_url, _comment_confirm, _comment_max_context, _comment_max_steps, _comment_password, _comment_sqlite, _comment_tool_result, _comment_tools_allowed, _comment_trusted_scripts, allow_attach, allow_launch, allow_loopback, allow_untrusted, allowed_hosts, allowed_methods, api_prefix, api_token, attach_port, auth_mode, base_url, confirm_policy, confirm_policy_tools, confirm_timeout_sec, confirm_tools, context_keep_tail, context_path, dirs, disabled, enabled, executable, follow_redirects, headers, headless, log_dir, max_context_tokens, max_response_bytes, max_steps, max_tokens, max_tool_result_chars, model, only, password, rag_enabled, rag_top_k, request_timeout, rerank_enabled, secrets, session_token, session_ttl_sec, sqlite_allow, sqlite_self_access, startup_timeout, temperature, timeout, token, tools_allowed, trusted_hashes, trusted_script_hashes, trusted_scripts, trusted_scripts_enabled, url, user, user_data_dir, username, workdirs
+  json.loads -> FAIL JSONDecodeError("Expecting ',' delimiter: line 29 column 243 (char 1591)")
+
+### agent_loop.py defs (586 lines)
+  class StopRequested
+  class ToolError
+  class UsageAccumulator
+  def add
+  def tok_s
+  def as_dict
+  class AgentLoop
+  def __init__
+  def _emit
+  def _check_stop
+  def _sleep_interruptible
+  def _wait_confirm
+  def _confirm_decide
+  def _auto_approved
+  def batch_grant_many
+  def grant_tool
+  def _chat_with_retry
+  def _write_names
+  def _handle_tool_call
+  def run
+  def _est_tokens
+  def _fit_context
+  def _run_inner
+
+### agent_tab.py defs (1625 lines)
+  def _dialog_kind
+  def _ensure_agent
+  class _HttpError
+  def __init__
+  class _Resp
+  def __init__
+  def raise_for_status
+  def json
+  class RequestsLikeApi
+  def __init__
+  def post
+  class AgentService
+  def __init__
+  def _cfg_dir
+  def _build_agent_cfg
+  def _db_path
+  def _confirm_cb
+  def confirm
+  def _confirm_timeout_sec
+  def policy
+  def set_policy
+  def _persist_granted
+  def start
+  def _run
+  def human_prompt
+  def cred_write
+  def human_answer
+  def stop
+  def poll
+  def status
+  def new_session
+  def _js_agent_start
+  def _js_agent_poll
+  def _js_agent_stop
+  def _js_agent_status
+  def _js_tool_confirm
+  def _js_human_answer
+  def _js_agent_policy_get
+  def _js_agent_policy_set
+  def _js_agent_new_session
+  def _js_agent_settings_save
+  def put
+  def _js_agent_settings
+  def _mask_val
+  def _js_integ_get
+  def _js_integ_save
+  def _short
+  def _js_integ_test
+  def _zabbix_auth_for_test
+  def _js_integ_open_portal
+  def _js_agent_pick_workdirs
+  def _js_agent_models
+  def _needs_confirm_dyn
+  def _confirm_scope
+  def _js_agent_tools
+  def _js_save_text_file
+  def open_agent_window
+  def add_wd
+  def del_wd
+  def append
+  def render
+  def poll
+  def do_start
+  def _add_agent_menu
+  def _client_module
+  def install
+  def _patch_client_module
+  def _wrap
+  def install_hook
+  def wrapped
+
+### agent_api.py (342 lines)
+  class AgentApiMixin
+  def _init_agent_state
+  def agent_settings
+  def agent_pick_workdirs
+  def agent_start
+  def _make_agent_api_client
+  def _agent_worker_func
+  def agent_poll
+  def agent_stop
+  def agent_new_session
+  def tool_confirm
+  def rag_reindex
+  def rag_status
+
+### hive_client.py (1376 lines) defs
+  def _dialog_kind
+  def _resolve_ui_dir
+  def _cfg_file
+  class SafeLog
+  def __init__
+  def set_token
+  def _scrub
+  def __call__
+  def make_probe_png
+  def chunk
+  def _history_path
+  def _extract_text
+  class Service
+  def __init__
+  def _make_client
+  def apply_settings
+  def test_connection
+  def list_models
+  def probe_vision
+  def stop
+  def chat_events
+  def new_session
+  def retry_last
+  def generate_image
+  def checker_run
+  def _load_history
+  def _save_history
+  def status_line
+  class JsApi
+  def __init__
+  def get_settings
+  def save_settings
+  def test_connection
+  def list_models
+  def chat_start
+  def _chat_worker
+  def chat_poll
+  def chat_stop
+  def new_session
+  def retry_last
+  def pick_image
+  def generate_image
+  def save_image
+  def checker_start
+  def _checker_worker
+  def checker_poll
+  def status_line
+  def run_pywebview
+  def run_tk
+  def do_save
+  def do_test
+  def refresh_models
+  def on_pick_model
+  def append
+  def do_send
+  def do_attach
+  def do_new
+  def do_gen
+  def run_gui
+  def _read_token
+  def run_selftest
+  def rec
+  def main
+
+### MANIFEST.json (3942 bytes)
+{
+  "version": "0.4.4",
+  "task": "646a286d-62bb-4ab8-9ddb-4448bab3ae4d",
+  "task_htq": "646a286d-62bb-4ab8-9ddb-4448bab3ae4d",
+  "built_at": "2026-12-18T01:14:24+0300",
+  "agent": "key_gemma",
+  "go": "GO человека HTQ 646a286d (18.12.2026 00:33): «поднять версию до 0.4.4», дать в интерфейсе явную возможность занести логины/пароли (жира, итсрм, конфлюенс, заббикс), доработки по самоотчёту агента E:\\tmp\\hive.txt, max_steps 300, контекст задачи 450k токенов",
+  "based_on": "0.4.3 (принят человеком) — семантика цикла подтверждений/плагинов не менялась",
+  "summary": "0.4.4 = 0.4.3 + (П0) фикс тихой потери секций config.json: в api_core.EXTRA_CONFIG_KEYS не было confluence/plugins/browser, поэтому load_config их выбрасывал, а save_config не писал — креды Confluence, введённые через панель «Интеграции», стирались с диска при первом сохранении любой настройки, конфиг подключаемых библиотек обнулялся; (Д) безопасная настройка доступов агентом: credential_status/credential_setup/credential_check — значение вводит человек в маскированном окне, харнес пишет config.json сам, в контекст модели/чат/логи значение НЕ попадает (агенту mask/len/sha8), + раздел-инструкция в системном промпте и подсказка в UI; (Л) max_steps 60->300 (был зажат UI-валидатором), НОВЫЙ бюджет контекста max_context_tokens=450000 с двухступенчатым сжатием истории (раньше ограничения не было вовсе) и потолок tool-вывода в модель max_tool_result_chars=8000; (И) 17 инструментов MVP: sqlite_list/schema/query/execute

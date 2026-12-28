@@ -1,0 +1,38 @@
+{
+  "aihive": {
+    "api_base": "https://api.example.com/v1",
+    "api_key": "<API-ТОКЕН — НЕ КОММИТИТЬ, задать локально>",
+    "model": "qwen3.8-27b-df",
+    "max_steps": 20,
+    "max_tokens": 4096,
+    "temperature": 0.2,
+    "request_timeout": 120,
+    "retry_max": 3,
+    "rag_enabled": true,
+    "rag_top_k": 5,
+    "rerank_enabled": false
+  },
+  "workdirs": [
+    "E:\\df_agents\\shared\\artifacts"
+  ],
+  "postgres": null,
+  "db_api_url": null,
+  "ssh": null,
+  "ssh_home": null,
+  "_comment_postgres": "опционально: {\"host\":\"127.0.0.1\",\"port\":5432,\"db\":\"agents\",\"user\":\"...\",\"password\":\"...\",\"schemas\":[\"agents_main\",\"public\"],\"allow_write\":false}",
+  "_comment_db_api": "опционально: \"http://127.0.0.1:8888\"",
+  "_comment_ssh": "опционально: {\"default_home_host\":\"home\",\"servers\":{\"home\":{\"host\":\"...\",\"port\":22,\"user\":\"...\",\"key_path\":\"...\"}},\"upload_dirs\":[\"/tmp\"],\"max_download_bytes\":52428800}",
+  "_comment_ssh_home": "опционально: {\"ip\":\"...\",\"port\":22,\"user\":\"...\",\"key_path\":\"...\"}",
+  "_comment_selfcheck": "Проверить, что заполнено/пусто и что настроить: инструмент config_selfcheck (sections=[...], probe=true для живых проб).",
+  "agent": {
+    "confirm_policy": "ask",
+    "confirm_tools": [
+      "run_python_script"
+    ],
+    "confirm_policy_tools": [],
+    "trusted_scripts_enabled": true,
+    "trusted_scripts": [],
+    "trusted_script_hashes": [],
+    "_comment_trusted_scripts": "см. полный config.example.json клиента (v0.3.6 P0-5)"
+  }
+}

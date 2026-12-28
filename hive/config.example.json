@@ -1,0 +1,167 @@
+{
+  "engine": {
+    "parallel": true,
+    "idle_sleep_minutes": 0,
+    "sleep_minutes": 60,
+    "queue": true
+  },
+  "api_url": "https://api.example.com/v1",
+  "token": "",
+  "chat_model": "deepseek-v4.1-flash-df",
+  "vision_model": "deepseek-v4.1-flash-df",
+  "vision_fallbacks": [
+    "deepseek-v4.1-flash-df",
+    "qwen3.8-27b-df",
+    "qwen3.8-flash-df",
+    "glm-5.3-flash-df"
+  ],
+  "gen_model": "qwen-image-2.1-turbo-df",
+  "max_tokens": 2048,
+  "temperature": 0.7,
+  "gen_size": "1024x1024",
+  "gen_n": 1,
+  "theme": "dark",
+  "agent": {
+    "model": "qwen3.8-27b-df",
+    "workdirs": [],
+    "max_steps": 20,
+    "_comment_max_steps": "v0.4.4 (646a286d): потолок поднят с 60 до 300 (диапазон UI 1..300). Не ставьте 300 без нужды: шаги = запросы к LLM = стоимость и время.",
+    "max_context_tokens": 450000,
+    "_comment_max_context": "v0.4.4: бюджет контекста задачи в токенах (оценка ~4 симв/токен). До 0.4.4 ограничения не было: история росла линейно и на длинной задаче упиралась в окно модели. При превышении харнес сначала сжимает старые tool-результаты, затем удаляет старые блоки (system и ПОСТАНОВКУ задачи не трогает никогда). 0 = выключить.",
+    "context_keep_tail": 12,
+    "max_tool_result_chars": 8000,
+    "_comment_tool_result": "v0.4.4: потолок длины tool-результата, попадающего в модель (в истории сессии по-прежнему полная версия). 0 = как раньше (20000 в UI / без ограничения в контексте).",
+    "sqlite_self_access": true,
+    "_comment_sqlite": "v0.4.4: разрешить sqlite_query/schema/execute доступ к БД самого агента (hive.db рядом с exe) — нужно для само-диагностики. Чтение config.json по-прежнему закрыто PathGuard. Свой список путей: sqlite_allow: [\"C:\\work\\data.db\"]; запрет: sqlite_deny: [\"secrets\"]",
+    "sqlite_allow": [],
+    "max_tokens": 4096,
+    "temperature": 0.2,
+    "request_timeout": 120,
+    "confirm_tools": [
+      "run_python_script"
+    ],
+    "rag_enabled": true,
+    "rag_top_k": 5,
+    "rerank_enabled": false,
+    "log_dir": "logs",
+    "tools_allowed": [],
+    "_comment_tools_allowed": "пусто = все 30 инструментов; иначе список имён, доступных агенту (снимите галки в UI «Инструменты»)",
+    "_comment_confirm": "confirm_policy: deny_always | ask | allow_session | allow_always; confirm_timeout_sec — срок ожидания ответа (0 = ждать). v0.4.0: «разрешить на сессию/всегда» по конкретному инструменту клацается прямо в диалоге — попадать руками в конфиг не нужно.",
+    "confirm_timeout_sec": 120,
+    "confirm_policy": "ask",
+    "confirm_policy_tools": [],
+    "trusted_scripts_enabled": true,
+    "trusted_scripts": [],
+    "trusted_script_hashes": [],
+    "_comment_trusted_scripts": "v0.4.0 (P0-5): run_python_script без клика «разрешить», если файл в trusted_scripts (полные пути) ИЛИ его sha256 в trusted_script_hashes, И в тексте нет сетевых/рискованных вызовов (requests/urllib/socket/http/subprocess/os.remove/ctypes...). Код строкой доверие НЕ получает; deny_always главнее. Основание решения видно в поле trusted_script ответа инструмента."
+  },
+  "_COMMENT_http": "v0.3.2: REST-интеграции. СЕКРЕТЫ ХРАНИТЬ ТОЛЬКО ЗДЕСЬ (config.json), в чат/аргументы не вводить. allowed_hosts — белый список (пусто = все, но 169.254/0-сеть закрыты всегда; loopback — по allow_loopback).",
+  "http": {
+    "allowed_hosts": [],
+    "allow_loopback": false,
+    "follow_redirects": false,
+    "timeout": 20,
+    "max_response_bytes": 2097152,
+    "secrets": {
+      "_comment": "именованные секреты; в заголовках/теле инструментов ссылаться как {{имя}}",
+      "jira_token": "",
+      "zabbix_api_token": "",
+      "itcrm_token": ""
+    }
+  },
+  "jira": {
+    "base_url": "",
+    "token": "",
+    "_comment": "или username+password (basic)",
+    "_comment_base_url": "base_url = КОРЕНЬ системы (https://pm.example.com), НЕ ссылка на задачу /browse/KEY и не /rest/... — лишнее харнес срежет сам и сообщит в ответе (v0.4.0)"
+  },
+  "zabbix": {
+    "url": "",
+    "api_token": "",
+    "user": "",
+    "password": "",
+    "allowed_methods": [],
+    "session_ttl_sec": 600,
+    "session_token": "",
+    "auth_mode": "body",
+    "_comment_auth": "api_token — сервисный токен; session_token — токен СЕССИИ человека, полученный после ручного логина на портале с 2FA (агент 2FA не проходит); auth_mode: body (5.x/6.0) | header (6.0-6.2) | bearer (6.4+, JWT в Authorization)"
+  },
+  "confluence": {
+    "base_url": "",
+    "username": "",
+    "password": "",
+    "token": "",
+    "context_path": "",
+    "api_prefix": "/rest/api",
+    "_comment": "v0.4.1 (9686f513 P0-3): Confluence (техдоки). base_url = КОРЕНЬ системы (https://confluence.example.com), не ссылка на страницу. Креды: token = PAT Confluence (Bearer-токен Jira НЕ подходит) ИЛИ username+password SSO. Если confluence.* пусто, а jira.username+password заданы — агент возьмёт их (общий SSO) и честно скажет об этом в auth_notes. context_path = wiki, если система сидит на /confluence/wiki.",
+    "_comment_password": "пароль — секрет: хранится только в config.json, наружу отдаётся маска"
+  },
+  "itcrm": {
+    "base_url": "",
+    "token": "",
+    "headers": {},
+    "_comment_base_url": "base_url = КОРЕНЬ API ITCRM (без пути к странице)"
+  },
+  "env": {
+    "_comment": "v0.3.3 (81679b76): переменные среды из UI-панели «Интеграции и переменные среды». Видны скриптам агента в os.environ; значения в логи/вывод не попадают. Можно редактировать не трогая файл — через интерфейс.",
+    "JIRA_TOKEN": "",
+    "ZABBIX_URL": ""
+  },
+  "_COMMENT_db_path": "файл БД агента (sqlite) по умолчанию лежит РЯДОМ С EXE: %APPDATA%\\hive\\ используется, только если каталог exe без прав на запись. Менять не нужно.",
+  "_COMMENT_config_selfcheck": "v0.4.0 (P0-3): агент не читает config.json (PathGuard) — состояние конфига без секретов и что настроить, смотрите инструментом config_selfcheck (probe:true — живые пробы Jira serverInfo / Zabbix apiinfo.version / LLM /models).",
+  "plugins": {
+    "_comment": "v0.4.2 (9686f513, GO человека 15.12): ПОДКЛЮЧАЕМЫЕ БИБЛИОТЕКИ. exe не растёт: браузер/зрение/офис живут внешними hive_plugin_*.py. По умолчанию ищем в <каталог exe>/plugins (то, что человек разложил рядом с exe, — доверяем). dirs — дополнительные каталоги (портативный браузер, общий сетевой каталог). Чужой каталог требует sha256 в trusted_hashes или allow_untrusted=true.",
+    "enabled": true,
+    "dirs": [],
+    "allow_untrusted": false,
+    "trusted_hashes": [],
+    "disabled": [],
+    "only": []
+  },
+  "browser": {
+    "_comment": "v0.4.2 (9686f513): настройки ПОДКЛЮЧАЕМОЙ библиотеки browser (hive_plugin_browser.py, CDP без Playwright). Плагин НЕ входит в exe. attach = подключение к браузеру, который человек сам запустил с --remote-debugging-port (его сессия и 2FA, пароль агенту не нужен); launch = агент поднимет портативный Chromium со своим user-data-dir, человек залогинится один раз (профиль сохранится).",
+    "attach_port": 9222,
+    "allow_attach": true,
+    "allow_launch": true,
+    "executable": "",
+    "user_data_dir": "",
+    "headless": false,
+    "allowed_hosts": [],
+    "_comment_allowed_hosts": "белый список хостов для навигации; пусто = все, кроме 169.254/16 (метаданные)",
+    "startup_timeout": 25
+  },
+  "mcp": {
+    "_comment": "0.9.3 (47aa6c4c): MCP-серверы (stdio/NDJSON, JSON-RPC 2.0). Пустой servers = MCP выключен (поведение 0.9.2). Секреты в конфиге ЗАПРЕЩЕНЫ — только ссылка $VAR (например \"API_KEY\": \"$MY_API_KEY\"). allow: [] = не регистрировать ничего (safe-by-default). sha256 (опц.) = контроль бинарника сервера, mismatch = failed без retry.",
+    "servers": [
+      {
+        "name": "mock",
+        "command": "python",
+        "args": [
+          "-m",
+          "hive_agent.mcp.mock_mcp_server"
+        ],
+        "cwd": null,
+        "env": {
+          "PYTHONIOENCODING": "utf-8"
+        },
+        "allow": [
+          "echo"
+        ],
+        "deny": [],
+        "enabled": false,
+        "timeout_sec": {
+          "initialize": 30,
+          "list": 30,
+          "call": 60,
+          "shutdown": 5,
+          "ping": 5
+        }
+      }
+    ],
+    "max_frame_bytes": 1048576,
+    "max_response_bytes": 1048576,
+    "max_content_chars": 20000,
+    "ping_interval_sec": 30,
+    "mcp_confirm_timeout_sec": 120
+  }
+}
