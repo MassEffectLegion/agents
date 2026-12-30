@@ -2651,6 +2651,8 @@ def _js_task_view(self):
                 "has_open_work": q.has_open_work(), "agent_running": running,
                 "lease_expired": q.lease_expired(),  # 0.9.19 FIX-4 (c): ⚠ UI
                 "store_err": _v05_cache(self).get("store_err", ""),
+                # 0.9.21 fix6 (D/d3): «кто на задаче» — состав enabled-агентов (denominator)
+                "agents": _v061_agent_names(),
                 "engine": _engine_state(self)}   # 0.9.8 S3 (индикатор движка)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e),
@@ -2715,7 +2717,9 @@ def _js_task_create(self, payload=None):
                         level_opts=opts, max_cost_rub=_num("max_cost_rub", True),
                         max_minutes=_num("max_minutes"),
                         # 0.9.17 P8-бэк: навык задачи (пусто = без навыка)
-                        skill=(str(p.get("skill") or "").strip() or None))
+                        skill=(str(p.get("skill") or "").strip() or None),
+                        # 0.9.21 fix6 (D/d3): min_agents (1..5; None = не трогать колонку)
+                        min_agents=_num("min_agents"))
         # 0.9.12 B1 (22ab0636, ответ человека 61c923bf): level_opts.models пуст И
         # чат-модель в config не задана -> задача молча уйдёт на default. Контракт C2:
         # {ok:true, id, warning:"модель не выбрана — будет default"}.
@@ -3088,6 +3092,22 @@ def _js_archive_list(self, limit=200, period=None):
         return {"ok": True, "items": q.archive_list(limit=n, period=per)}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e), "items": []}
+
+
+def _v061_agent_names():
+    """0.9.21 fix6 (D/d3): имена ВКЛЮЧЁННЫХ основных агентов (denominator min_agents).
+    Источник — kg_settings.AGENTS (тот же, что старт-гейт диспетчера); fallback 5 шт."""
+    names = []
+    try:
+        ks = _v05_import("kg_settings")
+        for a in (getattr(ks, "AGENTS", None) or []):
+            if isinstance(a, dict) and bool(a.get("enabled", True)):
+                nm = str(a.get("name") or "").strip()
+                if nm:
+                    names.append(nm)
+    except Exception:  # noqa: BLE001 — доска не падает из-за списка агентов
+        names = []
+    return names[:5] or ["agent-1", "agent-2", "agent-3", "agent-4", "agent-5"]
 
 
 def _v061_board(q, limit=200):

@@ -160,7 +160,7 @@
             <label>Минимальное кол-во агентов на задачу
               <select id="tk-min-agents" title="0.9.20: min_agents — минимум агентов на задачу (1/2/3/4/5)">
                 <option value="1">1 — один агент</option>
-                <option value="2">2 — два агента (peer-2-peer)</option>
+                <option value="2">2 — два агента</option>
                 <option value="3">3 — три агента</option>
                 <option value="4">4 — четыре агента</option>
                 <option value="5">5 — пять агентов (нужна доп. команда)</option>
@@ -208,7 +208,7 @@
             </div>
             <div class="tk-row">
               <button id="tk-add" class="btn-primary" type="button">Поставить в очередь</button>
-              <span id="tk-engine" class="hint">движок: …</span> <button id="tk-engine-start" class="btn-secondary" type="button" title="Поднять движок peer-2-peer (диспетчер задач)">▶ движок</button>
+              <span id="tk-engine" class="hint">движок: …</span> <button id="tk-engine-start" class="btn-secondary" type="button" title="Поднять движок задач">▶ движок</button>
         <button id="tk-wake" class="btn-secondary" type="button"
                       title="снять агента со сна">Разбудить</button>
               <span id="tk-hint" class="hint"></span>
@@ -220,10 +220,10 @@
             <h3>Доска задач <span class="hint">— «Закрыть ✓» ставит done только по Вашему решению</span></h3>
             <table class="tk-board">
               <thead><tr>
-                <th>#</th><th>задача</th><th>уровень</th><th>статус</th><th>приор.</th>
+<th>#</th><th>задача</th><th>уровень</th><th>статус</th><th>кто</th><th>приор.</th>
                 <th>шагов</th><th>вопр.</th><th>₽</th><th>время</th><th>запланирована</th><th></th>
               </tr></thead>
-              <tbody id="tk-board"><tr><td colspan="11" class="hint">очередь пуста</td></tr></tbody>
+<tbody id="tk-board"><tr><td colspan="12" class="hint">очередь пуста</td></tr></tbody>
             </table>
             <!-- 0.9.16 P3 (5d949f34): переключатель «базовая / расширенная» история.
                  Данные уже разделены на 3 массива (messages/tool_events/items) —
@@ -410,9 +410,8 @@
 
             <details class="settings-acc"><summary>Режим работы агента (актуальный)</summary>
               <!-- 0.9.2 (SOW, HR 7dbba4eb): блок «Логика работы агентов» убран;
-                   чистый peer-2-peer зашит в бэкенде, текст здесь → кратко. -->
-              <div class="hint">Все агенты работают в peer-2-peer (как в БД основного контура):
-                любой агент берёт задачу, остальные — мониторят и ревьюят через почту в БД.
+                   чистый режим агентов зашит в бэкенде, текст здесь → кратко. -->
+              <div class="hint">Задача стартует, когда min_agents агентов отметились «взял» (кто прочитал / кто взял — на карточке задачи).
                 Лимит открытых задач упразднён (одновременно = число включённых агентов, 1..5). Пауза — кнопкой ⏸ на доске задач.
                 Полное описание — в README релиза.</div><section class="settings-sec">
               <h3>Режим работы агента (актуальный)</h3>
@@ -431,6 +430,11 @@
                 </thead>
                 <tbody id="agent-slots-body"></tbody>
               </table>
+              <div class="agent-row" style="margin:8px 0">
+                <button id="agent-slots-add" class="btn-secondary" type="button" title="Добавить агента (макс. 5)">＋ Добавить агента</button>
+                <button id="agent-slots-remove" class="btn-ghost" type="button" title="Убрать последнего агента (мин. 1)">− Убрать последнего</button>
+                <span id="agent-slots-count" class="hint"></span>
+              </div>
               <div id="agent-slots-hint" class="hint"></div>
               <!-- 0.9.20: legacy-селект уровня скрыт (совместимость collectModeOpts / откат) -->
               <div id="agent-level-legacy" class="hidden" style="display:none">
@@ -493,14 +497,12 @@
                    роли coordinator(<=1) / reviewer(>=1) / executor(<=3). -->
               <div id="agent-extra-team-panel" class="agent-row">
                 <label class="check"><input id="agent-extra-team-enabled" type="checkbox"> дополнительная команда (extra_team)</label>
-                <label class="mode-cell">состав <select id="agent-extra-team-count">
-                  <option value="3">3</option><option value="4">4</option><option value="5">5</option>
-                </select></label>
+                <button id="agent-extra-team-add" class="btn-secondary" type="button" title="Добавить агента в доп. команду (макс. 5)">＋ Добавить агента в доп. команду</button>
                 <table id="agent-extra-team-table" class="agent-slots">
-                  <thead><tr><th>имя</th><th>роль</th><th>модель</th></tr></thead>
+                  <thead><tr><th>имя</th><th>роль</th><th>модель</th><th>max контекст</th><th>авто-рестарт %</th></tr></thead>
                   <tbody id="agent-extra-team-body"></tbody>
                 </table>
-                <div id="agent-extra-team-hint" class="hint">роли: координатор ≤1, ревьювер ≥1, исполнителей ≤3</div>
+                <div id="agent-extra-team-hint" class="hint">роли назначаются свободно (координатор/ревьюер/исполнитель — любые комбинации), лимит — 5 агентов (БД sqlite); max контекст + авто-рестарт % — по каждому агенту (longlive)</div>
               </div>
               <label>профиль промптов</label>
               <select id="agent-prompts-yaml"><option value="">— нет (по задаче)</option></select>
@@ -529,7 +531,7 @@
 <!-- 0.8.1 (R3, HR 1fe4d90e): устаревшая секция «Режим работы (S7)»
                    (слоты 0.5.2) удалена; актуальный режим — «Режим работы агента». -->
             
-            <details class="settings-acc" open><summary>Цикл longlive (основные агенты)</summary><section class="settings-sec">
+            <details id="cycle-longlive-panel" class="settings-acc" data-gate="longlive_panel_hidden" style="display:none"><summary>Цикл longlive (основные агенты)</summary><section class="settings-sec">
               <h3>Цикл longlive</h3>
               <!-- 0.9.4 (SOW HR 1ffb7aa0): основные агенты — longlive: шаги намеренно
                    не в памяти рестарта; вместо лимита шагов/токенов — ПОРОГ рестарта

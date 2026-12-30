@@ -106,11 +106,14 @@ class Queue:
         return any(r[1] == col for r in rows)
 
     def _ensure_engine_schema(self) -> None:
-        """Идемпотентное приведение схемы task_queue к v5 (M4). Без DROP чужих объектов.
+        """Идемпотентное приведение схемы task_queue к v6 (M4). Без DROP чужих объектов.
 
         Создаёт только: аддитивные колонки, engine_events/worker_jobs/sleep_state
         (IF NOT EXISTS, DDL как schema_v2/v3), СВОЮ вьюху v_next_runnable_v5
-        (v_next_runnable из v2 не трогается) и маркер schema_meta.engine_schema='5'.
+        (v_next_runnable из v2 не трогается) и маркер schema_meta.engine_schema='6'.
+        0.9.21 fix6 (D): +таблица task_claims (кто прочитал / кто взял задачу,
+        «кто на задаче» — как в HTQ readers/claimed_by) + колонка task_queue.min_agents
+        (1..5). Маркер '6': БД с маркером '5' докатываются аддитивно (таблица+колонка).
         """
         if self.db_path in Queue._HEALED:
             return
@@ -118,12 +121,22 @@ class Queue:
         try:
             con = _connect(self.db_path)
             # быстрый выход: маркер уже стоит
+            # 0.9.21 fix6 (D): v6 — маркер '6'; маркер '5' докатывается, если
+            # task_claims уже создан (частичный прогон v6); иначе — полный DDL ниже.
             try:
                 r = con.execute(
                     "SELECT value FROM schema_meta WHERE key='engine_schema'").fetchone()
-                if r is not None and str(r[0]) == "5":
+                if r is not None and str(r[0]) == "6":
                     Queue._HEALED.add(self.db_path)
                     return
+                if r is not None and str(r[0]) == "5":
+                    has_tc = con.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' "
+                        "AND name='task_claims'").fetchone()
+                    if has_tc is not None:
+                        # v5-БД с task_claims = v6 фактически (частичный докат)
+                        Queue._HEALED.add(self.db_path)
+                        return
             except sqlite3.Error:
                 pass  # schema_meta может не существовать (база v1) — продолжаем
             cols = {r[1] for r in con.execute("PRAGMA table_info(task_queue)").fetchall()}
@@ -140,6 +153,8 @@ class Queue:
                 ("retry_after", "TEXT"),
                 # 0.9.17 P8-бэк: навык задачи (skills/<name>/SKILL.md | legacy yaml)
                 ("skill", "TEXT"),
+                # 0.9.21 fix6 (D): минимум агентов на задачу (1..5; UI select)
+                ("min_agents", "INTEGER NOT NULL DEFAULT 1"),
             )
             for name, decl in ADD:
                 if name not in cols:
@@ -170,6 +185,15 @@ class Queue:
                 "CREATE INDEX IF NOT EXISTS idx_tq_worker ON task_queue (worker_id, status)",
                 "CREATE INDEX IF NOT EXISTS idx_ee_task ON engine_events (task_id, id)",
                 "CREATE INDEX IF NOT EXISTS idx_ee_kind ON engine_events (kind, id DESC)",
+                # 0.9.21 fix6 (D): «кто на задаче» — пометки агентов (аналог
+                # HTQ readers/claimed_by): read_at = увидел, claimed_at = работает.
+                """CREATE TABLE IF NOT EXISTS task_claims (
+                        task_id INTEGER NOT NULL,
+                        agent TEXT NOT NULL,
+                        read_at TEXT,
+                        claimed_at TEXT,
+                        PRIMARY KEY (task_id, agent))""",
+                "CREATE INDEX IF NOT EXISTS idx_tcl_task ON task_claims (task_id)",
                 "INSERT OR IGNORE INTO sleep_state (id) VALUES (1)",
             ):
                 try:
@@ -197,12 +221,12 @@ class Queue:
                     "ORDER BY t.priority ASC, t.scheduled_at ASC NULLS FIRST, t.id ASC")
                 try:
                     con.execute(
-                        "INSERT INTO schema_meta(key,value) VALUES('engine_schema','5') "
+                        "INSERT INTO schema_meta(key,value) VALUES('engine_schema','6') "
                         "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
                 except sqlite3.Error:
                     try:
                         con.execute("INSERT INTO schema_meta(key,value) "
-                                    "VALUES('engine_schema','5')")
+                                    "VALUES('engine_schema','6')")
                     except sqlite3.Error:
                         pass
             con.commit()
@@ -299,8 +323,10 @@ class Queue:
                 scheduled_at: str | None = None, level_opts: dict | None = None,
                 max_cost_rub: float | None = None, max_minutes: int | None = None,
                 role: str | None = None, logic: str | None = None,
-                skill: str | None = None) -> int:
+                skill: str | None = None, min_agents: int | None = None) -> int:
         """0.6.1 (079a96cf): +role/logic (R5/R6).
+        0.9.21 fix6 (D): +min_agents (1..5) — минимум агентов на задачу:
+        старт-гейт диспетчера + «кто на задаче» на доске. None = не менять.
 
         ВКЛЮЧАЕТСЯ в INSERT только при не-None — на схеме v3 (колонок нет)
         поведение прежнее (t22: test_dispatcher_m2 не ломается).
@@ -329,6 +355,13 @@ class Queue:
             # без колонки skill: поведение прежнее, как у role/logic).
             if skill is not None and str(skill).strip():
                 cols.append("skill"); vals.append(str(skill).strip())
+            # 0.9.21 fix6 (D): min_agents 1..5 (мусор/вне диапазона -> 1)
+            if min_agents is not None:
+                try:
+                    _n = int(min_agents)
+                except (TypeError, ValueError):
+                    _n = 1
+                cols.append("min_agents"); vals.append(_n if _n in (1, 2, 3, 4, 5) else 1)
             cur = con.execute(
                 "INSERT INTO task_queue(%s) VALUES(%s)"
                 % (",".join(cols), ",".join("?" for _ in cols)), vals)
@@ -600,6 +633,129 @@ class Queue:
         except Exception:  # noqa: BLE001
             return {"steps_used": 0, "tokens_used": 0}
 
+    # ---------- 0.9.21 fix6 (D): «кто на задаче» (task_claims) ----------
+
+    def _claims_all(self) -> dict:
+
+        """{task_id: [{agent, read_at, claimed_at}, ...]} (толерантно: {})."""
+
+        out: dict = {}
+
+        try:
+
+            with _connect(self.db_path) as con:
+
+                rows = con.execute(
+
+                    "SELECT task_id, agent, read_at, claimed_at FROM task_claims "
+
+                    "ORDER BY COALESCE(claimed_at, read_at) ASC, agent ASC").fetchall()
+
+            for r in rows:
+
+                out.setdefault(int(r["task_id"]), []).append(dict(r))
+
+        except Exception:  # noqa: BLE001 — нет таблицы (до v6) -> пусто
+
+            pass
+
+        return out
+
+
+    def _claims_of(self, task_id) -> list:
+
+        """Пометки одной задачи: [{agent, read_at, claimed_at}, ...]."""
+
+        try:
+
+            with _connect(self.db_path) as con:
+
+                rows = con.execute(
+
+                    "SELECT agent, read_at, claimed_at FROM task_claims WHERE task_id=? "
+
+                    "ORDER BY COALESCE(claimed_at, read_at) ASC, agent ASC",
+
+                    (int(task_id),)).fetchall()
+
+            return [dict(r) for r in rows]
+
+        except Exception:  # noqa: BLE001
+
+            return []
+
+
+    def _min_agents_of_task(self, task_id) -> int:
+
+        """min_agents задачи (1..5) из task_queue.min_agents (иначе 1)."""
+
+        try:
+
+            with _connect(self.db_path) as con:
+
+                r = con.execute("SELECT min_agents FROM task_queue WHERE id=?",
+
+                               (int(task_id),)).fetchone()
+
+            n = int(r[0]) if r is not None else 1
+
+        except Exception:  # noqa: BLE001
+
+            return 1
+
+        return n if n in (1, 2, 3, 4, 5) else 1
+
+
+    def task_claims_mark(self, task_id: int, agent: str,
+
+                       claimed: bool = False) -> bool:
+
+        """0.9.21 fix6 (D): пометка «прочитал» (+опц. «взял») агента по задаче.
+
+
+        Идемпотентно (upsert). claimed=True ставит claimed_at, если не стоит.
+
+        Время — now() этой БД (UTC ISO, сравнимые строки).
+
+        """
+
+        try:
+
+            ag = str(agent or "").strip()[:64]
+
+            if not ag:
+
+                return False
+
+            with _connect(self.db_path) as con:
+
+                con.execute(
+
+                    "INSERT INTO task_claims(task_id, agent, read_at) VALUES(?,?,?) "
+
+                    "ON CONFLICT(task_id, agent) DO UPDATE SET read_at=MAX("
+
+                    "COALESCE(task_claims.read_at, excluded.read_at), "
+
+                    "excluded.read_at)", (int(task_id), ag, now()))
+
+                if claimed:
+
+                    con.execute(
+
+                        "UPDATE task_claims SET claimed_at=COALESCE(claimed_at, ?) "
+
+                        "WHERE task_id=? AND agent=?", (now(), int(task_id), ag))
+
+                con.commit()
+
+            return True
+
+        except Exception:  # noqa: BLE001 — пометка не должна валить вызывающего
+
+            return False
+
+
     def board_v3(self, limit: int = 200) -> list:
         """Доска из v_task_usage_board (все статусы + расход; v4). Фолбэк: board()."""
         try:
@@ -617,6 +773,7 @@ class Queue:
                         con.execute(
                             "CREATE VIEW v_task_usage_board AS "
                             "SELECT q.id, q.title, q.prompt, q.level, q.status, q.priority, "
+                            "       q.min_agents, "
                             "       q.role, q.logic, q.worker_id, q.lease_until, q.attempt, "
                             "       q.created_at, q.started_at, q.finished_at, q.result_tail, "
                             "       q.error, "
@@ -637,6 +794,17 @@ class Queue:
                             "LIMIT ?", (int(limit or 200),)).fetchall()]
                     except Exception:  # noqa: BLE001 — доска не должна падать из-за вьюхи
                         pass
+                # 0.9.21 fix6 (D): «кто на задаче» + min_agents — аддитивный
+                # enrichment поверх строк доски (даже если вьюха старая).
+                for _r in rows:
+                    try:
+                        _r["min_agents"] = self._min_agents_of_task(_r["id"])
+                    except Exception:  # noqa: BLE001
+                        _r["min_agents"] = 1
+                    try:
+                        _r["claims"] = self._claims_of(_r["id"])
+                    except Exception:  # noqa: BLE001
+                        _r["claims"] = []
                 return rows
         except Exception:  # noqa: BLE001 — нет вьюхи v4 -> обычная доска
             # 0.8.4 (70278415 R2): board() НЕ принимает limit — прежний вызов

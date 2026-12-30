@@ -2011,11 +2011,73 @@ async function loadTasksView(silent) {
     }).join("");
     return out ? ' <span class="tk-roles">' + out + "</span>" : "";
   }
+  // 0.9.21 fix6 (D/d4): «кто на задаче» — бейдж N/M + таблица в модалке «текст».
+  function _whoNm(t) {
+    const M = (t.min_agents != null && Number(t.min_agents) >= 1) ? Number(t.min_agents) : 1;
+    const cs = (t.claims && t.claims.length) ? t.claims : [];
+    let N = 0;
+    for (let i = 0; i < cs.length; i++) { if (cs[i] && cs[i].claimed_at) N++; }
+    return { n: N, m: M, cs: cs };
+  }
+  function whoCell(t) {
+    const w = _whoNm(t);
+    const running = ["in_progress", "waiting_human", "need_confirm_close"].indexOf(t.status) >= 0;
+    const ok = running || w.n >= w.m;
+    let tip = "min_agents=" + w.m;
+    for (let i = 0; i < w.cs.length; i++) {
+      const c = w.cs[i] || {};
+      tip += "\n" + (c.agent || "?") + ": прочитал=" + (c.read_at || "-") + ", взял=" + (c.claimed_at || "-");
+    }
+    return '<span class="tk-badge ' + (ok ? "tk-claims-ok" : "tk-claims-wait") + '" title="' + esc(tip) + '">' +
+      w.n + "/" + w.m + "</span>";
+  }
+  function _whoTime(s) {
+    s = String(s || "");
+    const m = s.match(/(\d{2}:\d{2}:\d{2})/);
+    return m ? m[1] : (s || "—");
+  }
+  function _whoBlock(t) {
+    const cs = (t.claims && t.claims.length)
+      ? t.claims.slice().sort(function (a, b) {
+          return String(a.read_at || "").localeCompare(String(b.read_at || "")) ||
+                 String(a.agent || "").localeCompare(String(b.agent || ""));
+        }) : [];
+    const w = _whoNm(t);
+    let owner = "";
+    for (let i = 0; i < cs.length; i++) { if (cs[i] && cs[i].claimed_at && !owner) owner = cs[i].agent; }
+    if (!cs.length) {
+      return '<div class="tk-ev"><span class="tk-ev-kind">кто</span>' +
+        '<span class="tk-ev-body">пометок пока нет (диспетчер ставит их автоматически)</span></div>';
+    }
+    let rows = "";
+    for (let i = 0; i < cs.length; i++) {
+      const c = cs[i] || {};
+      const read = c.read_at
+        ? '<span class="tk-badge tk-claims-read">прочитал</span>'
+        : '<span class="tk-badge tk-claims-none">ещё не читал</span>';
+      const work = c.claimed_at
+        ? '<span class="tk-badge tk-claims-work">работает' + (c.agent === owner ? " (owner)" : "") + "</span>"
+        : '<span class="tk-badge tk-claims-none">—</span>';
+      rows += "<tr><td>" + esc(c.agent || "?") + "</td><td>" + read + "</td><td>" + work + "</td><td>" +
+        _whoTime(c.claimed_at || c.read_at) + "</td></tr>";
+    }
+    const running = ["in_progress", "waiting_human", "need_confirm_close"].indexOf(t.status) >= 0;
+    const ok = running || w.n >= w.m;
+    const line = ok
+      ? 'Отмечено \u00abвзял\u00bb: <b>' + w.n + " / " + w.m + "</b> — выполняется (min_agents=" + w.m + ")."
+      : 'Отмечено \u00abвзял\u00bb: <b>' + w.n + " / " + w.m + "</b> — ещё не запущена (нужно " + (w.m - w.n) + ").";
+    return '<div class="tk-ev"><span class="tk-ev-kind">кто на задаче</span>' +
+      '<span class="tk-ev-body"><table class="tk-claims-table">' +
+      '<thead><tr><th>агент</th><th>прочитал</th><th>взял задачу (работает)</th><th>время</th></tr></thead>' +
+      "<tbody>" + rows + "</tbody></table>" +
+      '<div class="hint">' + line + '</div></span></div>';
+  }
+
   function renderTaskBoard(rows) {
     const tb = $("tk-board");
     if (!tb) return;
     if (!rows.length) {
-      tb.innerHTML = '<tr><td colspan="11" class="hint">очередь пуста</td></tr>';
+      tb.innerHTML = '<tr><td colspan="12" class="hint">очередь пуста</td></tr>';
       return;
     }
     tb.innerHTML = "";
@@ -2039,6 +2101,8 @@ async function loadTasksView(silent) {
           esc(TASK_STATUS_LABEL[t.status] || t.status) + "</span>" +
           /* 0.9.14 п.5 (HR 2ad4c479): кто работает/ревью/координация (task_participants) */
           rolesBadges(t.roles) + "</td>" +
+        // 0.9.21 fix6 (D/d4): колонка «кто» (N/min_agents) — мокап 0cefb3cc
+        "<td>" + whoCell(t) + "</td>" +
         "<td>" + esc(t.priority) + "</td>" +
         '<td title="токены: ' + esc(t.tokens_used || 0) + '">' +
         esc(t.steps_used || 0) + "</td>" +
@@ -2082,7 +2146,7 @@ async function loadTasksView(silent) {
     } catch (err) {
       const errTr = document.createElement('tr');
       const errTd = document.createElement('td');
-      errTd.colSpan = 11; errTd.className = 'hint';
+      errTd.colSpan = 12; errTd.className = 'hint';
       errTd.textContent = 'ОШИБКА РЕНДЕРА ДОСКИ: ' + (err && err.message ? err.message : '');
       errTr.appendChild(errTd);
       tb.appendChild(errTr);
@@ -2107,7 +2171,9 @@ async function loadTasksView(silent) {
         ? '<div class="tk-ev"><span class="tk-ev-kind">отчёт</span>' +
           '<span class="tk-ev-body">файл: ' + esc(t.report_path) + "</span></div>" : "") +
       '<details class="tk-report"><summary>Полный отчёт</summary><pre>' +
-      esc(String(t.report_md || t.result_tail || "(отчёт не сохранён)")) + "</pre></details>";
+      esc(String(t.report_md || t.result_tail || "(отчёт не сохранён)")) + "</pre></details>" +
+      // 0.9.21 fix6 (D/d4): блок «кто на задаче» (claims) — мокап 0cefb3cc
+      _whoBlock(t);
   }
 
   async function showTaskHistory(id, mode) {
@@ -2319,9 +2385,10 @@ async function loadTasksView(silent) {
     var body = $("agent-slots-body");
     if (!body) return;
     var models = st.modelsList || st.models || [];
-    var arr = (list && list.length) ? list : [];
+    var arr = (list && list.length) ? list.slice() : [h0920SlotDefaults(0)];  // 0.9.21 fix6: min 1 агент, не 5 сразу
+    if (arr.length > H0920_SLOT_MAX) arr = arr.slice(0, H0920_SLOT_MAX);
     body.innerHTML = "";
-    for (var i = 0; i < H0920_SLOT_MAX; i++) {
+    for (var i = 0; i < arr.length; i++) {
       var d = h0920SlotDefaults(i);
       var a = arr[i] || {};
       var tr = document.createElement("tr");
@@ -2368,8 +2435,32 @@ async function loadTasksView(silent) {
       tdE.appendChild(inE); tr.appendChild(tdE);
       body.appendChild(tr);
     }
+    var sc = $("agent-slots-count");
+    if (sc) sc.textContent = "агентов: " + arr.length + " из 5 (в этой версии ПО максимум 5)";
     var h = $("agent-slots-hint");
-    if (h) h.textContent = "0.9.20 fix5: включённых агентов = max_parallel основных (1..5); max_tokens/min_tool_calls — те же поля, что в БД агентов";
+    if (h) h.textContent = "0.9.21 fix6: +/− агент (1..5); max контекст + % авто-рестарта у каждого агента; max_tokens/min_tool_calls — те же поля, что в БД агентов";
+    h0920BindSlotButtons();
+  }
+  var H0920_SLOT_BTN_BOUND = false;
+  function h0920BindSlotButtons() {
+    if (H0920_SLOT_BTN_BOUND) return;
+    var add = $("agent-slots-add");
+    var rem = $("agent-slots-remove");
+    if (add) add.onclick = h0920AddAgent;
+    if (rem) rem.onclick = h0920RemoveAgent;
+    H0920_SLOT_BTN_BOUND = true;
+  }
+  function h0920AddAgent() {
+    var cur = h0920CollectAgents();
+    if (cur.length >= H0920_SLOT_MAX) { alert("Максимум 5 агентов в этой версии ПО"); return; }
+    cur.push(h0920SlotDefaults(cur.length));
+    h0920RenderAgents(cur);
+  }
+  function h0920RemoveAgent() {
+    var cur = h0920CollectAgents();
+    if (cur.length <= 1) { alert("Минимум 1 агент"); return; }
+    cur.pop();
+    h0920RenderAgents(cur);
   }
 
   function h0920CollectAgents() {
@@ -2419,8 +2510,7 @@ async function loadTasksView(silent) {
     var e = et || {};
     var members = (e.members && e.members.length) ? e.members : [];
     if (en) en.checked = !!e.enabled;
-    var n = members.length || 3;
-    if (n < 3) n = 3;
+    var n = (members && members.length) ? members.length : 0;  // 0.9.21 fix6: 0..5 по кнопке (без min 3)
     if (n > 5) n = 5;
     if (cnt) cnt.value = String(n);
     var models = st.modelsList || st.models || [];
@@ -2449,6 +2539,17 @@ async function loadTasksView(silent) {
       selM.className = "et-model mode-model";
       h0920SlotModelOptions(selM, models, m.model || "");
       tdM.appendChild(selM); tr.appendChild(tdM);
+      // 0.9.21 fix6: max контекст (токены) + авто-рестарт % у каждого extra-агента (longlive)
+      var tdT = document.createElement("td");
+      var inT = document.createElement("input");
+      inT.type = "number"; inT.min = "256"; inT.max = "1000000"; inT.className = "et-mtok";
+      inT.value = String(m.completion_max_tokens != null ? m.completion_max_tokens : 1000000);
+      tdT.appendChild(inT); tr.appendChild(tdT);
+      var tdR = document.createElement("td");
+      var inR = document.createElement("input");
+      inR.type = "number"; inR.min = "50"; inR.max = "100"; inR.className = "et-restart";
+      inR.value = String(m.controlled_restart_threshold != null ? m.controlled_restart_threshold : 95);
+      tdR.appendChild(inR); tr.appendChild(tdR);
       body.appendChild(tr);
     }
     h0920ApplyExtraTeamVis();
@@ -2465,9 +2566,19 @@ async function loadTasksView(silent) {
         var nEl = tr.querySelector(".et-name");
         var rEl = tr.querySelector(".et-role");
         var mEl = tr.querySelector(".et-model");
+        var etT = tr.querySelector(".et-mtok");
+        var etR = tr.querySelector(".et-restart");
+        var etMtok = parseInt((etT && etT.value) || "1000000", 10);
+        var etRst = parseInt((etR && etR.value) || "95", 10);
+        if (isNaN(etMtok)) etMtok = 1000000;
+        if (isNaN(etRst)) etRst = 95;
+        etMtok = Math.min(1000000, Math.max(256, etMtok));
+        etRst = Math.min(100, Math.max(50, etRst));
         members.push({ name: ((nEl && nEl.value) || "").trim() || ("extra" + (i + 1)),
                        role: ((rEl && rEl.value) || "executor"),
-                       model: ((mEl && mEl.value) || "") });
+                       model: ((mEl && mEl.value) || ""),
+                       completion_max_tokens: etMtok,
+                       controlled_restart_threshold: etRst });
       }
     }
     return { enabled: !!(en && en.checked), members: members };
@@ -2757,6 +2868,15 @@ async function loadTasksView(silent) {
     if (ete && !ete.dataset.bound) {
       ete.dataset.bound = "1";
       ete.addEventListener("change", () => h0920ApplyExtraTeamVis());
+  var etAdd = $("agent-extra-team-add");  // 0.9.21 fix6: +агент в доп. команду (0..5)
+  if (etAdd) etAdd.onclick = function () {
+    var cur = h0920CollectExtraTeam();
+    if (cur.members.length >= 5) { alert("Максимум 5 агентов в доп. команде (БД sqlite)"); return; }
+    var nm = "extra" + (cur.members.length + 1);
+    cur.members.push({ name: nm, role: "executor", model: "", completion_max_tokens: 1000000, controlled_restart_threshold: 95 });
+    if (ete) ete.checked = true;
+    h0920RenderExtraTeam({ enabled: true, members: cur.members });
+  };
     }
     const etc = $("agent-extra-team-count");
     if (etc && !etc.dataset.bound) {

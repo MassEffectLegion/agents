@@ -373,6 +373,14 @@ input#agent-model-custom { min-width: 220px; }
 .tk-badge.tk-waiting_human, .tk-badge.tk-need_confirm_close { background: #7a5a12; }
 .tk-badge.tk-done { background: #1d6b3a; }
 .tk-badge.tk-failed { background: #7a2020; }
+/* 0.9.21 fix6 (D/d4): «кто на задаче» — бейджи (мокап 0cefb3cc) */
+.tk-claims-ok { background: #1d6b3a; color: #c8f5d8; }
+.tk-claims-wait { background: #7a5a12; color: #ffe9b0; }
+.tk-claims-read { background: #274156; color: #9fd8ff; }
+.tk-claims-work { background: #1e3a2f; color: #8fe3b1; }
+.tk-claims-none { background: #3a3f47; color: #aab4c0; }
+.tk-claims-table { border-collapse: collapse; margin: 4px 0; }
+.tk-claims-table th, .tk-claims-table td { border: 1px solid #2e3846; padding: 3px 8px; font-size: 12.5px; }
 .tk-actions button { margin: 0 2px; font-size: 11px; padding: 2px 6px; }
 .tk-q-text { margin: 3px 0; white-space: pre-wrap; }
 .tk-ans { min-width: 200px; }

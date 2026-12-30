@@ -50,7 +50,7 @@ from api_core import (  # noqa: E402
 APP_NAME = "hive Client"
 # v0.3.0 (f89fbdcb): ТЗ f4469eda S4 = «интеграция клиента v0.3»; alfa не подняла
 # версию (осталось 0.2.0) — привели к плану. Один источник истины = APP_VERSION.
-APP_VERSION = "0.9.20"  # 0.9.20 (HTQ 01012ce3, senior alfa): мультиагентность — 5 слотов агентов (имя/модель/контекст%/рестарт% в sqlite app_settings) вместо уровней basic/mid/high; воркеры УПРАЗДНЕНЫ (гейт workers_enabled=False); доп. команда 3-5 (coord<=1/reviewer>=1/executor<=3); min_agents на задачу 1/2/3/5; max_parallel = число включённых агентов (1-5)
+APP_VERSION = "0.9.21"  # 0.9.21 (HTQ 01012ce3, senior alfa): FIX6 — «кто на задаче» (claims) в UI + старт-гейт min_agents (0cefb3cc)  # 0.9.20 (HTQ 01012ce3, senior alfa): мультиагентность — 5 слотов агентов (имя/модель/контекст%/рестарт% в sqlite app_settings) вместо уровней basic/mid/high; воркеры УПРАЗДНЕНЫ (гейт workers_enabled=False); доп. команда 3-5 (coord<=1/reviewer>=1/executor<=3); min_agents на задачу 1/2/3/5; max_parallel = число включённых агентов (1-5)
                         # kind=import|backend, traceback в лог) + выбор логики работы агентов
                         # serial (1 задача) | peer2peer (до 3).
                         # 0.5.2 (1f2e9eab): экран «Задачи», режимы S7+mid (1 агент + 2 модели),
@@ -1498,6 +1498,48 @@ def run_selftest(args):
         rec("negative", False, "ожидался 401, но запрос прошёл")
     except ApiError as e:
         rec("negative", e.code == 401, "code=%s" % e.code)
+
+    # 0.9.21 FIX6 (0cefb3cc): «кто на задаче» обязан дойти до СОБРАННОГО бандла:
+    # UI-маркеры (whoCell/_whoBlock/бейджи claims) + backend-маркеры (task_claims_mark,
+    # claims-enrichment в board_v3, старт-гейт min_agents) + версия. Файловый скан —
+    # детерминированно в source-режиме и в exe (datas: ui/ и v05_dev/ в спеке).
+    try:
+        _fx6 = True
+        _d6 = []
+        _root6 = Path(os.path.dirname(str(UI_DIR)))
+        try:
+            _ajs6 = (UI_DIR / "agent.js").read_text(encoding="utf-8", errors="replace")
+            _css6 = (UI_DIR / "style.css").read_text(encoding="utf-8", errors="replace")
+            _html6 = (UI_DIR / "index.html").read_text(encoding="utf-8", errors="replace")
+            for _k6 in ("function whoCell(t)", "function _whoBlock(t)", "function _whoNm(t)",
+                        "tk-claims-ok", "tk-claims-work", "tk-claims-read"):
+                if _k6 not in _ajs6:
+                    _fx6 = False; _d6.append("js:" + _k6[:20])
+            if "<th>кто</th>" not in _html6:
+                _fx6 = False; _d6.append("html:th-who")
+            if ".tk-claims-table" not in _css6:
+                _fx6 = False; _d6.append("css:claims-table")
+        except Exception as _e6:  # noqa: BLE001
+            _fx6 = False; _d6.append("ui:" + type(_e6).__name__)
+        try:
+            _kq6 = (_root6 / "v05_dev" / "kg_queue.py").read_text(encoding="utf-8", errors="replace")
+            for _k6 in ("def task_claims_mark", "def _claims_of", "_claims_of(_r["):
+                if _k6 not in _kq6:
+                    _fx6 = False; _d6.append("kq:" + _k6[:24])
+        except Exception as _e6:  # noqa: BLE001
+            _fx6 = False; _d6.append("kq:" + type(_e6).__name__)
+        try:
+            _kd6 = (_root6 / "v05_dev" / "kg_dispatcher.py").read_text(encoding="utf-8", errors="replace")
+            for _k6 in ("WAIT_TIMEOUT_SEC", "def _enroll_new_tasks", "task_waiting_agents"):
+                if _k6 not in _kd6:
+                    _fx6 = False; _d6.append("kd:" + _k6[:24])
+        except Exception as _e6:  # noqa: BLE001
+            _fx6 = False; _d6.append("kd:" + type(_e6).__name__)
+        if APP_VERSION != "0.9.21":
+            _fx6 = False; _d6.append("ver:" + APP_VERSION)
+        rec("ui_fix6", _fx6, "missing=%s ver=%s" % (_d6 or "none", APP_VERSION))
+    except Exception as _e6x:  # noqa: BLE001
+        rec("ui_fix6", False, "%s: %s" % (type(_e6x).__name__, _e6x))
 
     # --- итог ---
     print("-" * 60)

@@ -88,6 +88,12 @@ def _main_agents_count() -> int:
             pass
     return 1
 
+
+# 0.9.21 fix6 (D/d2): старт-гейт min_agents — имена агентов (enabled) + ожидание.
+DEFAULT_AGENT_NAMES = ["agent-1", "agent-2", "agent-3", "agent-4", "agent-5"]
+# сколько ждать остальных агентов; потом старт деградированный (как _degraded).
+WAIT_TIMEOUT_SEC = 30.0
+
 # --- 0.6.1 (079a96cf): нормализация level_opts (толерантный импорт) -----------
 try:  # pragma: no cover
     import kg_level_opts as _klo
@@ -251,6 +257,7 @@ class Dispatcher:
         self._events: list[dict] = []
         self._event_seq = 0
         self._run_seq = 0
+        self._wait_since: dict[int, float] = {}  # 0.9.21 fix6 (D/d2): tid -> monotonic начала ожидания min_agents
         self._tick_thread = None
         self._tick_stop = threading.Event()
         self._wake = threading.Event()
@@ -459,8 +466,69 @@ class Dispatcher:
             self._idle_since = None
             return False
 
+    # ================= 0.9.21 fix6 (D/d2): старт-гейт min_agents =================
+    def _agent_names(self) -> list:
+        """Имена ВКЛЮЧЁННЫХ основных агентов (источник — agents[]; fallback 5 шт.)."""
+        names = []
+        if _kg_settings is not None:
+            try:
+                for a in (getattr(_kg_settings, "AGENTS", None) or []):
+                    if isinstance(a, dict) and bool(a.get("enabled", True)):
+                        nm = str(a.get("name") or "").strip()
+                        if nm:
+                            names.append(nm)
+            except Exception:  # noqa: BLE001
+                names = []
+        names = names[:5] or list(DEFAULT_AGENT_NAMES)
+        return names
+
+    def _claimed_count(self, task_id: int) -> int:
+        """Сколько агентов ОТМЕТИЛИ «взял» (claimed_at) по задаче."""
+        try:
+            n = sum(1 for c in self.queue._claims_of(task_id) if c.get("claimed_at"))
+            return int(n)
+        except Exception:  # noqa: BLE001
+            return 0
+
+    def _release_task(self, task_id: int, reason: str = "") -> bool:
+        """Вернуть задачу в 'new' (гейт min_agents: ждём остальных агентов)."""
+        try:
+            import sqlite3
+            with sqlite3.connect(self.queue.db_path, timeout=5) as con:
+                cur = con.execute(
+                    "UPDATE task_queue SET status='new', worker_id=NULL, "
+                    "lease_until=NULL, started_at=NULL, updated_at=? "
+                    "WHERE id=? AND status='in_progress'", (_now_iso(), int(task_id)))
+                con.commit()
+                return int(cur.rowcount or 0) == 1
+        except Exception as exc:  # noqa: BLE001
+            self._note_error("release_task", exc)
+            return False
+
+    def _enroll_new_tasks(self) -> None:
+        """Enroll: задачи new/wait -> read-отметка ВСЕМ enabled-агентам.
+
+        «Кто прочитал» на доске. Идемпотентно (upsert в task_claims)."""
+        try:
+            import sqlite3
+            with sqlite3.connect(self.queue.db_path, timeout=5) as con:
+                rows = con.execute(
+                    "SELECT id FROM task_queue WHERE status IN ('new','wait') "
+                    "ORDER BY id").fetchall()
+        except Exception as exc:  # noqa: BLE001
+            self._note_error("enroll_select", exc)
+            return
+        names = self._agent_names()
+        for (tid,) in rows:
+            for nm in names:
+                try:
+                    self.queue.task_claims_mark(int(tid), nm, claimed=False)
+                except Exception:  # noqa: BLE001
+                    pass
+
     def _claim_loop(self) -> None:
         while True:
+            self._enroll_new_tasks()
             with self._lock:
                 if len(self._active) >= self.max_parallel:
                     break
@@ -490,6 +558,49 @@ class Dispatcher:
         _ma = _min_agents_of(row)
         _mc = _main_agents_count()
         _degraded = _ma > _mc
+        # 0.9.21 fix6 (D/d2): старт-гейт — старт при достаточных «взял» (claimed_at).
+        _claimed = self._claimed_count(tid)
+        if _ma > 1 and _claimed < _ma:
+            with self._lock:
+                ws = self._wait_since.get(tid)
+                if ws is None:
+                    ws = time.monotonic()
+                    self._wait_since[tid] = ws
+            waited = time.monotonic() - ws
+            if waited < WAIT_TIMEOUT_SEC:
+                # ждать остальных: вернуть в очередь, доска — «ждёт N»
+                self._release_task(tid, "waiting_min_agents")
+                with self._lock:
+                    self._active.pop(run_id, None)
+                try:
+                    self._journal(tid, "task_waiting_agents",
+                                  {"min_agents": _ma, "claimed": _claimed,
+                                   "needed": _ma - _claimed})
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+            # дождались лимит — старт деградированный (как _degraded)
+            with self._lock:
+                self._wait_since.pop(tid, None)
+            try:
+                self._journal(tid, "task_waiting_timeout",
+                              {"min_agents": _ma, "claimed": _claimed,
+                               "waited_sec": int(waited),
+                               "hint": "остальных агентов нет — работаем имеющимися"})
+            except Exception:  # noqa: BLE001
+                pass
+        # 0.9.21 fix6 (D/d2): старт — сброс ожидания (гейт прошёл/обойдён).
+        with self._lock:
+            self._wait_since.pop(tid, None)
+        # 0.9.21 fix6 (D/d3): «взял задачу (работает)» — отметка ИМЯМИ агентов (не процесс).
+        # Одобренный мокап: строка на каждого агента «прочитал | взял задачу (работает)».
+        # Старт прошёл (гейт min_agents) -> первые min_agents enabled-агентов отмечаются
+        # claimed (ма=1 -> один (owner); ма=3 -> три; ма=5 -> пять).
+        try:
+            for _cnm in self._agent_names()[:_ma]:
+                self.queue.task_claims_mark(tid, _cnm, claimed=True)
+        except Exception:  # noqa: BLE001 — отметка не должна валить старт
+            pass
         self._journal(tid, "task_started",
                       {"run_id": run_id, "level": ctx.level,
                        "attempt": row.get("attempt"),
