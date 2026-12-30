@@ -184,9 +184,9 @@ def _m2_level_of(config, cfg=None):
 # --------------------------------------------------------------------------- #
 
 _AGENTS_MAX_0920 = 5
-_AGENTS_DEFAULT_NAMES_0920 = ("alfa", "bravo", "gemma", "delta1", "delta2")
+_AGENTS_DEFAULT_NAMES_0920 = ("alfa", "bravo", "gemma", "charlie", "foxtrot")  # 0.9.20 fix5 (HR a96d2fc3)
 _EXTRA_ROLES_0920 = ("coordinator", "reviewer", "executor")
-_EXTRA_ROLE_MAX_0920 = {"coordinator": 1, "reviewer": 5, "executor": 3}
+_EXTRA_ROLE_MAX_0920 = {"coordinator": 5, "reviewer": 5, "executor": 5}  # 0.9.20 fix5: свободные роли (лимит 5)
 
 
 def _int_in_0920(v, lo, hi, default):
@@ -230,7 +230,7 @@ def _agents_0920(cfg) -> list:
 
 
 def _extra_team_0920(cfg) -> dict:
-    """0.9.20: доп. команда 3..5 агентов с ролями. Никогда не бросает."""
+    """0.9.20: доп. команда 3..5 агентов; 0.9.20 fix5: СВОБОДНОЕ назначение ролей. Никогда не бросает."""
     raw = (cfg or {}).get("extra_team") if isinstance(cfg, dict) else None
     if isinstance(raw, str):
         try:

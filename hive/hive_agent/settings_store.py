@@ -488,10 +488,10 @@ def migrate_from_config_json(cfg_path: str, store: SettingsStore | None = None,
 # --------------------------------------------------------------------------- #
 
 AGENTS_MAX = 5
-AGENTS_DEFAULT_NAMES = ("alfa", "bravo", "gemma", "delta1", "delta2")
+AGENTS_DEFAULT_NAMES = ("alfa", "bravo", "gemma", "charlie", "foxtrot")  # 0.9.20 fix5 (HR a96d2fc3)
 EXTRA_TEAM_ROLES = ("coordinator", "reviewer", "executor")
 EXTRA_TEAM_MIN, EXTRA_TEAM_MAX = 3, 5
-_EXTRA_TEAM_ROLE_MAX = {"coordinator": 1, "reviewer": 5, "executor": 3}
+_EXTRA_TEAM_ROLE_MAX = {"coordinator": 5, "reviewer": 5, "executor": 5}  # 0.9.20 fix5: СВОБОДНОЕ назначение ролей (лимит = 5 агентов, sqlite)
 
 
 def _int_in(v, lo: int, hi: int, default: int) -> int:
@@ -539,8 +539,8 @@ def norm_agents(raw) -> list:
 def norm_extra_team(raw) -> dict:
     """0.9.20: доп. команда 3..5 агентов с ролями.
 
-    Валидация ролей: coordinator <= 1, reviewer >= 1, executor <= 3.
-    Никогда не бросает.
+    0.9.20 fix5 (HR a96d2fc3): СВОБОДНОЕ назначение ролей (coordinator/reviewer/executor —
+    любые комбинации), лимит = 5 агентов (БД sqlite). Никогда не бросает.
     """
     if isinstance(raw, str):
         try:

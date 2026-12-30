@@ -2272,7 +2272,7 @@ async function loadTasksView(silent) {
      max_parallel основных = число включённых агентов (1..5).
      extra_team — «дополнительная команда» (3..5: coordinator<=1, reviewer>=1, executor<=3).
      workers_enabled — гейт воркеров (дефолт false): блок воркеров скрыт, код НЕ удалён. */
-  var H0920_SLOT_NAMES = ["alfa", "bravo", "gemma", "delta1", "delta2"];
+  var H0920_SLOT_NAMES = ["alfa", "bravo", "gemma", "charlie", "foxtrot"];  // 0.9.20 fix5 (HR a96d2fc3): стандартный набор
   var H0920_SLOT_MAX = 5;
   var H0920_ET_ROLES = ["coordinator", "reviewer", "executor"];
 
@@ -2293,6 +2293,8 @@ async function loadTasksView(silent) {
              model: "",
              context_usage_percent: 95,
              controlled_restart_threshold: 80,
+             completion_max_tokens: 1000000,
+             min_tool_calls_for_controlled_restart: 3,
              enabled: i === 0 };
   }
 
@@ -2346,6 +2348,19 @@ async function loadTasksView(silent) {
       inR.value = String(a.controlled_restart_threshold != null
         ? a.controlled_restart_threshold : d.controlled_restart_threshold);
       tdR.appendChild(inR); tr.appendChild(tdR);
+      // 0.9.20 fix5: max_tokens + min_tool_calls (те же поля, что в БД основных агентов)
+      var tdT = document.createElement("td");
+      var inT = document.createElement("input");
+      inT.type = "number"; inT.min = "256"; inT.max = "1000000"; inT.className = "slot-mtok";
+      inT.value = String(a.completion_max_tokens != null
+        ? a.completion_max_tokens : d.completion_max_tokens);
+      tdT.appendChild(inT); tr.appendChild(tdT);
+      var tdU = document.createElement("td");
+      var inU = document.createElement("input");
+      inU.type = "number"; inU.min = "1"; inU.max = "50"; inU.className = "slot-mtcalls";
+      inU.value = String(a.min_tool_calls_for_controlled_restart != null
+        ? a.min_tool_calls_for_controlled_restart : d.min_tool_calls_for_controlled_restart);
+      tdU.appendChild(inU); tr.appendChild(tdU);
       var tdE = document.createElement("td");
       var inE = document.createElement("input");
       inE.type = "checkbox"; inE.className = "slot-enabled";
@@ -2354,7 +2369,7 @@ async function loadTasksView(silent) {
       body.appendChild(tr);
     }
     var h = $("agent-slots-hint");
-    if (h) h.textContent = "0.9.20: включённых агентов = max_parallel основных (1..5)";
+    if (h) h.textContent = "0.9.20 fix5: включённых агентов = max_parallel основных (1..5); max_tokens/min_tool_calls — те же поля, что в БД агентов";
   }
 
   function h0920CollectAgents() {
@@ -2372,14 +2387,25 @@ async function loadTasksView(silent) {
       var name = ((nEl && nEl.value) || "").trim() || H0920_SLOT_NAMES[i] || ("agent" + (i + 1));
       var ctx = parseInt((cEl && cEl.value) || "95", 10);
       var rst = parseInt((rEl && rEl.value) || "80", 10);
+      // 0.9.20 fix5: max_tokens (256..1000000) + min_tool_calls (1..50)
+      var tEl = tr.querySelector(".slot-mtok");
+      var uEl = tr.querySelector(".slot-mtcalls");
+      var mtok = parseInt((tEl && tEl.value) || "1000000", 10);
+      var mtcalls = parseInt((uEl && uEl.value) || "3", 10);
       if (isNaN(ctx)) ctx = 95;
       if (isNaN(rst)) rst = 80;
+      if (isNaN(mtok)) mtok = 1000000;
+      if (isNaN(mtcalls)) mtcalls = 3;
       ctx = Math.min(100, Math.max(50, ctx));
       rst = Math.min(100, Math.max(50, rst));
+      mtok = Math.min(1000000, Math.max(256, mtok));
+      mtcalls = Math.min(50, Math.max(1, mtcalls));
       out.push({ name: name,
                  model: ((mEl && mEl.value) || ""),
                  context_usage_percent: ctx,
                  controlled_restart_threshold: rst,
+                 completion_max_tokens: mtok,
+                 min_tool_calls_for_controlled_restart: mtcalls,
                  enabled: !!(eEl && eEl.checked) });
     }
     return out;
@@ -2401,7 +2427,7 @@ async function loadTasksView(silent) {
     body.innerHTML = "";
     for (var i = 0; i < n; i++) {
       var m = members[i] || {};
-      var role = m.role || (i === 0 ? "coordinator" : (i === 1 ? "reviewer" : "executor"));
+      var role = m.role || (i === 0 ? "coordinator" : "executor");  // 0.9.20 fix5: свободное назначение ролей
       var tr = document.createElement("tr");
       var tdN = document.createElement("td");
       var inN = document.createElement("input");
@@ -2454,7 +2480,7 @@ async function loadTasksView(silent) {
     h0920Show("agent-extra-team-count", on);
     var h = $("agent-extra-team-hint");
     if (h) h.textContent = on
-      ? "роли: координатор ≤1, ревьювер ≥1, исполнителей ≤3 (состав 3..5)"
+      ? "0.9.20 fix5: СВОБОДНОЕ назначение ролей (coordinator/reviewer/executor), лимит = 5 агентов (БД sqlite)"
       : "доп. команда выключена (опция; 3..5 агентов)";
   }
 
@@ -2740,8 +2766,7 @@ async function loadTasksView(silent) {
         const cur = h0920CollectExtraTeam();
         const ms = (cur.members || []).slice(0, n);
         while (ms.length < n) ms.push({ name: "extra" + (ms.length + 1),
-                                        role: ms.length === 0 ? "coordinator"
-                                          : (ms.length === 1 ? "reviewer" : "executor"),
+                                        role: ms.length === 0 ? "coordinator" : "executor",
                                         model: "" });
         h0920RenderExtraTeam({ enabled: !!(ete && ete.checked), members: ms });
       });
