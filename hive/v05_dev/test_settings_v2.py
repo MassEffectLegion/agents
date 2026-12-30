@@ -19,7 +19,7 @@ wd = os.path.join(tmp, "work"); os.makedirs(wd)
 cfgp = os.path.join(tmp, "config.json")
 
 # «как в 0.4.4»: комментарии + хвостовая запятая + BOM = НЕ валидный JSON для строгого парсера
-raw = ('{\n  // комментарий как в config.example.json\n  "api_url": "https://api.example.com/v1",\n'
+raw = ('{\n  // комментарий как в config.example.json\n  "api_url": "https://api.aihive.dfcloud.ru/v1",\n'
        '  "token": "sk-abcdef123456",\n  "chat_model": "qwen3.8-27b-df",\n'
        '  "agent": {"workdirs": ["C:\\\\old"], "tools_allowed": ["read_local_file_chunked","write_local_file","run_python_script"], "max_steps": 30,},\n'
        '  "jira": {"url": "https://jira.internal", "user": "ivan", "password": "Sup3rSecret!"},\n'
@@ -86,7 +86,7 @@ print("[3] config.json НЕ меняется до save()")
 before = open(cfgp, encoding="utf-8-sig").read()
 svc.set_workdirs([wd], create_missing=True)
 svc.set_token("sk-new-token-value-999")
-svc.set_api_url("https://api.example.com/v1")
+svc.set_api_url("https://api.aihive.dfcloud.ru/v1")
 svc.set_model("chat_model", "kimi-k2")
 svc.set_level_models("mid", chat_model="kimi-k2", model_b="gpt-4o", workers=2, mode="parallel")
 svc.set_integration("jira", url="https://jira.internal", user="ivan", password="NewSecret123!")
@@ -179,7 +179,7 @@ except S.SettingsError as e:
 
 print("[7] apply_payload: единая точка входа + атомарность")
 cfg7 = os.path.join(tmp, "cfg7.json")
-open(cfg7, "w", encoding="utf-8").write(json.dumps({"api_url": "https://api.example.com/v1",
+open(cfg7, "w", encoding="utf-8").write(json.dumps({"api_url": "https://api.aihive.dfcloud.ru/v1",
     "token": "sk-initial-token-1", "agent": {"workdirs": [wd], "tools_allowed": ["read_local_file_chunked"]}}))
 s7 = S.SettingsService(cfg7, workdirs_root=wd, available_models=["kimi-k2", "gpt-4o"],
                        core_tools=["read_local_file_chunked", "write_local_file", "sqlite_query"])

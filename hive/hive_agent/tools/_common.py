@@ -55,7 +55,13 @@ def get_guard(ctx):
     cfg = ctx.get("cfg")
     guard = ctx.get("guard")
     if guard is None:
-        guard = PathGuard(getattr(cfg, "workdirs", []) or [])
+        # 0.9.14 п.Б: служебная hive.db — allow_self_db (совпадает с sqlite_self_access)
+        guard = PathGuard(
+            getattr(cfg, "workdirs", []) or [],
+            allow_self_db=bool(getattr(cfg, "sqlite_self_access", True)
+                               and getattr(cfg, "allow_self_db", True)),
+            self_db_real=getattr(cfg, "db_path", None),
+        )
         ctx["guard"] = guard
     return guard
 

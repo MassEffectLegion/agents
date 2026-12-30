@@ -41,13 +41,23 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+# 0.9.15.1 (P0-2, ревью qwen4-max): DPAPI at-rest для секретов config.json.
+# Импорт best-effort: без пакета hive_agent (dev-режим) работаем как раньше.
+try:
+    from hive_agent import dpapi as _dpapi
+except Exception:  # noqa: BLE001
+    try:
+        import dpapi as _dpapi  # type: ignore
+    except Exception:  # noqa: BLE001
+        _dpapi = None
+
 __all__ = [
     "ApiError", "ApiClient", "DEFAULT_API_URL", "CONNECT_TIMEOUT", "READ_TIMEOUT",
     "mask_token", "image_to_data_url", "build_vision_messages",
     "load_config", "save_config", "config_path",
 ]
 
-DEFAULT_API_URL = "https://api.example.com/v1"
+DEFAULT_API_URL = "https://api.aihive.dfcloud.ru/v1"
 CONNECT_TIMEOUT = 30                 # сек, на установление TCP+TLS соединения
 READ_TIMEOUT = 300                   # сек, на чтение ответа (стрим может идти долго)
 MAX_IMAGE_BYTES = 8 * 1024 * 1024    # 8 МБ на одну картинку в vision
@@ -89,7 +99,7 @@ class ApiError(Exception):
 class ApiClient:
     """Клиент OpenAI-совместимого API (aihive/dfcloud).
 
-    base_url — например https://api.example.com/v1 (без завершающего /).
+    base_url — например https://api.aihive.dfcloud.ru/v1 (без завершающего /).
     token    — Bearer-токен; хранится только в памяти объекта, не логируется.
     preflight_on_request — делать ли быстрый TCP+TLS preflight перед каждым
     запросом (быстрый фейл при недоступности). Для чата можно выключить
@@ -603,7 +613,7 @@ DEFAULT_CONFIG = {
     "vision_fallbacks": ["deepseek-v4.1-flash-df", "qwen3.8-27b-df",
                          "qwen3.8-flash-df", "glm-5.3-flash-df"],
     "gen_model": "qwen-image-2.1-turbo-df",
-    "max_tokens": 2048,
+    "max_tokens": 500000,  # 0.9.17 P10 (GO человека ff2efdbb): дефолт 0.5M; live: prod-API 200 @500k
     "temperature": 0.7,
     "gen_size": "1024x1024",
     "gen_n": 1,
@@ -621,6 +631,7 @@ EXTRA_CONFIG_KEYS = (
     "agent",        # вкладка «Агент»: модель/workdirs/max_steps/tools_allowed/...
     "postgres", "db_api_url", "db_api", "ssh", "ssh_home",   # инструменты SQL/SSH
     "db",           # путь к sqlite агента
+    "ui",           # 0.9.14 п.6: интерфейс (font_scale) — НЕ терять при save_config
     "http", "jira", "zabbix", "itcrm",                        # REST-интеграции v0.3.2
     "env",        # v0.3.3 (81679b76): переменные среды из UI-панели «Интеграции»
     # v0.4.4 (646a286d, P0): confluence/plugins/browser были НЕ ТУТ — и load_config
@@ -639,9 +650,119 @@ EXTRA_CONFIG_KEYS = (
 )
 
 
+# 0.9.15 (ревью qwen4-max P1-1): ДЕНЬЛИСТ вместо allowlist.
+# Раньше save/load держали растущий EXTRA_CONFIG_KEYS: каждая новая секция
+# (confluence/plugins/browser/engine/mcp/...) молча терялась при save, пока её
+# не добавили в список (уже давал P0-класс багов). Теперь сохраняем/возвращаем
+# ВЕСЬ dict; в denylist только служебное/внутреннее.
+_CONFIG_DENYLIST = ("_meta",)
+
+# 0.9.15.1 (P0-2): секретные значения config.json шифруются Windows DPAPI
+# (CURRENT_USER) в формате "dpapi_v1:<base64>". Ключ секретный по подстроке
+# имени (регистр не важен) либо по имени секции-владельца. Ключи-комментарии
+# ("_comment*") не шифруются никогда. Значения НИКОГДА не логируются.
+_SECRET_KEY_HINTS = ("token", "api_key", "apikey", "password", "passwd", "secret",
+                     "credential", "private_key", "access_key", "bearer")
+# Секции, где ЛЮБОЕ строковое значение считается секретом (креды целиком).
+# Остальные секции (jira/zabbix/itcrm/confluence/http/ssh/postgres/mcp/...)
+# закрываются по именам ключей (token/password/api_token/session_token/...),
+# чтобы НЕ шифровать лишнего (url, host, user, command, args).
+_SECRET_SECTIONS = ("llm", "agents", "telegram")
+
+
+def _is_secret_key(key, section=""):
+    """Секретный ли ключ: по подстроке имени или по имени секции-владельца."""
+    k = str(key or "").lower()
+    if k.startswith("_"):
+        return False                      # _comment* — никогда не секрет
+    if any(h in k for h in _SECRET_KEY_HINTS):
+        return True
+    return str(section or "").lower() in _SECRET_SECTIONS
+
+
+def _protect_value(v):
+    """Зашифровать строку DPAPI. None/ошибка -> значение остаётся открытым."""
+    if _dpapi is None or not isinstance(v, str) or not v:
+        return v
+    try:
+        enc = _dpapi.protect(v)
+    except Exception:  # noqa: BLE001
+        return v
+    return enc if enc else v
+
+
+def _unprotect_value(v):
+    """Расшифровать "dpapi_v1:...". Открытое значение возвращается как есть."""
+    if _dpapi is None or not isinstance(v, str) or not v.startswith("dpapi_v1:"):
+        return v
+    try:
+        dec = _dpapi.unprotect(v)
+    except Exception:  # noqa: BLE001
+        return v
+    return dec if dec is not None else v
+
+
+def _walk_secrets(obj, section="", protect=True):
+    """Рекурсия по dict/list: секретные строки -> protect/unprotect.
+
+    protect=True  — save_config: открытое -> dpapi_v1:...
+    protect=False — load_config: dpapi_v1:... -> открытое (compat: старое
+                    открытое значение остаётся как есть, upgrade при save).
+    """
+    if isinstance(obj, dict):
+        out = {}
+        for k, v in obj.items():
+            if isinstance(v, dict):
+                out[k] = _walk_secrets(v, k, protect)
+            elif isinstance(v, list):
+                out[k] = _walk_secrets(v, section, protect)
+            elif isinstance(v, str) and _is_secret_key(k, section):
+                out[k] = _protect_value(v) if protect else _unprotect_value(v)
+            else:
+                out[k] = v
+        return out
+    if isinstance(obj, list):
+        return [_walk_secrets(x, section, protect) for x in obj]
+    return obj
+
+
+def _apply_secret_value(key, value, protect=True):
+    """Одно значение конфига: dict/list -> рекурсия, секретная строка -> DPAPI."""
+    if isinstance(value, (dict, list)):
+        return _walk_secrets(value, key, protect)
+    if isinstance(value, str) and _is_secret_key(key, ""):
+        return _protect_value(value) if protect else _unprotect_value(value)
+    return value
+
+
+def _apply_secrets(cfg, protect=True):
+    """Пройти весь config целиком (верхний уровень + вложенные секции)."""
+    if not isinstance(cfg, dict):
+        return cfg
+    return {k: _apply_secret_value(k, v, protect) for k, v in cfg.items()}
+
+
+def _quiet_cfg_log(path, err):
+    """0.9.15 (P1-2): тихий сброс конфига обязан быть ВИДЕН — пишем в stderr и
+    (best-effort) в hive.log. Правило релиза: except: pass по config — запрещён."""
+    msg = "[hive] config %s: %s -> defaults + backup config.json.bak_broken_%s" % (
+        path, type(err).__name__,
+        __import__("time").strftime("%Y%m%d%H%M%S"))
+    print(msg, file=sys.stderr)
+    try:
+        import logging
+        logging.getLogger("hive.config").warning(
+            "config error -> defaults: %s: %s", path, err)
+    except Exception:  # noqa: BLE001
+        pass
+    return msg
+
+
 def load_config(path=None):
     """Читает config.json, недостающие ключи дополняет дефолтами.
-    Ошибка чтения -> дефолты (GUI должен стартовать всегда)."""
+    0.9.15 (P1-1/P1-2): denylist вместо allowlist (новые секции НЕ теряются);
+    ошибка чтения/битый JSON -> дефолты + НАКОНУ в stderr/hive.log + бэкап
+    битого файла (GUI стартует всегда, но настройка не теряется молча)."""
     p = Path(path) if path else config_path()
     cfg = dict(DEFAULT_CONFIG)
     try:
@@ -649,25 +770,54 @@ def load_config(path=None):
             data = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 for k, v in data.items():
-                    if k in DEFAULT_CONFIG or k in EXTRA_CONFIG_KEYS:
-                        cfg[k] = v
-    except Exception:
-        pass  # битый config -> дефолты; GUI покажет экран настроек
+                    if k in _CONFIG_DENYLIST:
+                        continue
+                    # 0.9.15.1 (P0-2): dpapi_v1:... -> открытое значение;
+                    # открытое (старый конфиг) читается как есть — без ошибок.
+                    cfg[k] = _apply_secret_value(k, v, protect=False)
+            else:
+                _quiet_cfg_log(str(p), "config.json is not a JSON object")
+    except Exception as e:  # noqa: BLE001
+        _quiet_cfg_log(str(p), e)
+        try:
+            if p.is_file():
+                import time as _t
+                bak = p.with_name(p.name + ".bak_broken_" + _t.strftime("%Y%m%d%H%M%S"))
+                p.replace(bak)
+                print("[hive] broken config moved to %s" % bak, file=sys.stderr)
+        except Exception:  # noqa: BLE001
+            pass
     return cfg
 
 
 def save_config(cfg, path=None):
     """Пишет config.json (UTF-8, без BOM). Токен пишется в файл ЛОКАЛЬНО
-    (требование ТЗ: хранить url+токен локально), но НИКОГДА не логируется."""
+    (требование ТЗ: хранить url+токен локально), но НИКОГДА не логируется.
+    0.9.15 (P1-1): сохраняем ВЕСЬ dict (denylist вместо allowlist) — новые
+    секции конфига не теряются; дефолты подмешиваются для ключей DEFAULT_CONFIG."""
     p = Path(path) if path else config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     clean = {k: cfg.get(k, DEFAULT_CONFIG.get(k)) for k in DEFAULT_CONFIG}
-    # v0.3.2: служебные секции сохраняем как есть (иначе UI-сохранение стирал
-    # config postgres/ssh/http/jira/zabbix/itcrm — потеря настроек).
-    for k in EXTRA_CONFIG_KEYS:
-        if isinstance(cfg, dict) and k in cfg and cfg[k] not in (None, {}, []):
-            clean[k] = cfg[k]
+    for k, v in cfg.items():
+        if k in _CONFIG_DENYLIST or k in DEFAULT_CONFIG:
+            continue
+        if v is None:
+            continue
+        clean[k] = v
+    # 0.9.15.1 (P0-2): секретные значения -> DPAPI (fallback: открытый текст;
+    # один лог-маркер "DPAPI unavailable" печатает сам dpapi.protect).
+    try:
+        clean = _apply_secrets(clean, protect=True)
+    except Exception as _e:  # noqa: BLE001
+        print("[hive] config protect warn: %s" % type(_e).__name__, file=sys.stderr)
     p.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+    # 0.9.15.1 (P0-2): ACL файла конфига — только текущий пользователь
+    # (best-effort: при неудаче warn, клиент не падает).
+    if _dpapi is not None:
+        try:
+            _dpapi.harden_file_acl(p)
+        except Exception:  # noqa: BLE001
+            pass
     return p
 
 
@@ -768,50 +918,15 @@ if __name__ == "__main__":
 # поэтому JsApi/run_tk/run_pywebview к этому моменту доступны и патчатся.
 # Если пакета hive_agent нет — хук молча ничего не делает.
 # --------------------------------------------------------------------------- #
-def _s4_install_agent_hook():
-    try:
-        import agent_tab
-        agent_tab.install_hook()
-    except Exception:  # noqa: BLE001
-        pass
-
-
-_s4_install_agent_hook()
-
-
 # --------------------------------------------------------------------------- #
-# S4 fallback: пакет hive_agent может ещё не быть скопирован в каталог
-# клиента (копирование делает build.bat шаг [3b] или человек вручную).
-# Пока его нет рядом — берём КАНОН из shared\artifacts (без изменений пакета).
-# --------------------------------------------------------------------------- #
-def _s4_agent_path_fallback():
-    import os as _os
-    import sys as _sys
-    here = _os.path.dirname(_os.path.abspath(__file__))
-    if _os.path.isdir(_os.path.join(here, "hive_agent")):
-        return False
-    canon = r"E:\df_agents\shared\artifacts\f4469eda_s3"
-    if not _os.path.isdir(_os.path.join(canon, "hive_agent")):
-        return False
-    if canon not in _sys.path:
-        _sys.path.insert(0, canon)
-    mod = _sys.modules.get("agent_tab")
-    if mod is not None:
-        try:
-            import importlib
-            importlib.reload(mod)   # перечитать пакет уже с рабочим sys.path
-        except Exception:  # noqa: BLE001
-            pass
-    return True
-
-
-_s4_agent_path_fallback()
-
-
-# --------------------------------------------------------------------------- #
-# S4 fix: fallback на канон только если пакет РЯДОМ НЕПОЛНЫЙ/ОТСУТСТВУЕТ.
-# Проверяем не только каталог, но и обязательные файлы — иначе частичная копия
-# (например, прерванный xcopy) дала бы ImportError вместо рабочего fallback.
+# S4 bootstrap (0.9.15, ревью qwen4-max P0-1: ОДНА точка инициализации).
+# 0.9.14 здесь лежали ДВЕ версии _s4_agent_path_fallback + тихий runtime-fallback
+# на КАНОН-Каталог МАШИНЫ СБОРКИ (E:\df_agents\shared\artifacts\f4469eda_s3) —
+# это и хрупкость (дубли, "последняя версия выигрывает"), и утечка раскладки
+# сборки в shipped-клиент, и тихий no-op на чужой машине.
+# Теперь: пакет hive_agent обязан быть РЯДОМ с api_core.py (PyInstaller: datas;
+# dev: исходное дерево). Если его нет/неполон — ГРОМКО (stderr + raise),
+# а не молча брать чужой каталог.
 # --------------------------------------------------------------------------- #
 _S4_REQUIRED = ("__init__.py", "config.py", "store.py", "agent_loop.py",
                 "path_guard.py", "schema.sql", "tools.json",
@@ -822,54 +937,40 @@ def _s4_pkg_complete(root):
     return all(os.path.isfile(os.path.join(root, f)) for f in _S4_REQUIRED)
 
 
-def _s4_agent_path_fallback():  # noqa: F811  (последняя версия выигрывает)
+def _s4_bootstrap():
+    """ЕДИНСТВЕННЫЙ bootstrap вкладки «Агент»: проверка пакета рядом + reload
+    agent_tab + install_hook (идемпотентно, порядок важен)."""
     import sys as _sys
     here = os.path.dirname(os.path.abspath(__file__))
     local = os.path.join(here, "hive_agent")
-    if _s4_pkg_complete(local):
-        return False
-    canon = r"E:\df_agents\shared\artifacts\f4469eda_s3"
-    if not _s4_pkg_complete(os.path.join(canon, "hive_agent")):
-        return False
-    if canon not in _sys.path:
-        _sys.path.insert(0, canon)
-    mod = _sys.modules.get("agent_tab")
-    if mod is not None:
-        try:
-            import importlib
-            importlib.reload(mod)
-        except Exception:  # noqa: BLE001
-            pass
-    return True
-
-
-_s4_agent_path_fallback()
-
-
-# --------------------------------------------------------------------------- #
-# S4: финальная консолидация порядка инициализации (идемпотентно).
-# Порядок важен: сначала fallback-путь к канону пакета, затем reload agent_tab,
-# затем установка хука load_config. Блок стоит последним в файле — его версии
-# определений выигрывают у предыдущих.
-# --------------------------------------------------------------------------- #
-def _s4_bootstrap():
+    # PyInstaller onefile: datas (hive_agent/) распаковываются в _MEIPASS рядом
+    # с api_core.py — тот же here. Страховка: если рядом нет, пробуем корень _MEIPASS.
+    meipass = getattr(_sys, "_MEIPASS", None)
+    if (not _s4_pkg_complete(local)) and meipass:
+        alt = os.path.join(meipass, "hive_agent")
+        if _s4_pkg_complete(alt):
+            local = alt
+    if not _s4_pkg_complete(local):
+        miss = [f for f in _S4_REQUIRED if not os.path.isfile(os.path.join(local, f))]
+        msg = ("hive_agent package missing or incomplete next to api_core.py "
+               "(checked %s): missing=%s. 0.9.15: no silent fallback to a "
+               "build-machine canon path (security/hygiene, qwen4-max review P0-1). "
+               "Rebuild with hive_client.spec (datas include hive_agent) or copy "
+               "the full hive_agent/ directory next to the client.") % (local, miss)
+        print("[hive][S4] " + msg, file=_sys.stderr)
+        raise RuntimeError(msg)
     try:
-        _s4_agent_path_fallback()
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        import sys as _sys
         mod = _sys.modules.get("agent_tab")
         if mod is not None and not getattr(mod, "HAVE_AGENT", False):
             import importlib
             importlib.reload(mod)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _e:  # noqa: BLE001  (reload best-effort; хук ниже обязателен)
+        print("[hive][S4] agent_tab reload skipped: %s" % _e, file=_sys.stderr)
     try:
         import agent_tab as _m
         _m.install_hook()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _e:  # noqa: BLE001
+        print("[hive][S4] install_hook failed: %s" % _e, file=_sys.stderr)
 
 
 _s4_bootstrap()

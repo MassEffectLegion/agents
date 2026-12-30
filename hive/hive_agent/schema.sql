@@ -38,7 +38,12 @@ CREATE TABLE IF NOT EXISTS messages (
     name TEXT,
     model TEXT,
     finish_reason TEXT,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    -- 0.9.17 P3: токены LLM-вызова и имя агента (таблица usage НЕ меняется)
+    prompt_tokens INTEGER,
+    completion_tokens INTEGER,
+    total_tokens INTEGER,
+    agent TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_messages_session ON messages (session_id, id);
 CREATE INDEX IF NOT EXISTS idx_messages_toolcall ON messages (tool_call_id);
@@ -54,7 +59,12 @@ CREATE TABLE IF NOT EXISTS tool_events (
     result TEXT,
     latency_ms INTEGER,
     confirmed_by_user INTEGER,
-    ts TEXT NOT NULL
+    ts TEXT NOT NULL,
+    -- 0.9.17 P3: токены LLM-вызова, породившего инструмент, и имя агента
+    prompt_tokens INTEGER,
+    completion_tokens INTEGER,
+    total_tokens INTEGER,
+    agent TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tool_events_session ON tool_events (session_id, id);
 
@@ -103,7 +113,7 @@ CREATE TABLE IF NOT EXISTS rag_settings (
     embed_batch INTEGER NOT NULL DEFAULT 32,
     rerank_model TEXT NOT NULL DEFAULT 'bge-reranker-df',
     rerank_enabled INTEGER NOT NULL DEFAULT 0,
-    api_base TEXT NOT NULL DEFAULT 'https://api.example.com/v1',
+    api_base TEXT NOT NULL DEFAULT 'https://api.aihive.dfcloud.ru/v1',
     updated_at TEXT NOT NULL
 );
 INSERT OR IGNORE INTO rag_settings (id, updated_at) VALUES (1, strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now'));
@@ -143,3 +153,21 @@ SELECT session_id, COUNT(*) AS tool_calls,
        COALESCE(SUM(confirmed_by_user = 0),0) AS denied_calls,
        COALESCE(AVG(latency_ms),0) AS avg_latency_ms
 FROM tool_events GROUP BY session_id;
+
+-- 0.9.15.1 (P0-3, ревью qwen4-max): agent_audit — append-only аудит
+-- control-plane. Пишет ТОЛЬКО клиент (Store.append_audit); агенту таблица
+-- запрещена denylist-ом (hive_agent/control_plane.py). Цепочка целостности:
+-- hash = sha256(prev_hash + row).
+CREATE TABLE IF NOT EXISTS agent_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    task_id TEXT,
+    session_id TEXT,
+    tool TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT,
+    hash TEXT NOT NULL,
+    prev_hash TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_agent_audit_ts   ON agent_audit (ts);
+CREATE INDEX IF NOT EXISTS idx_agent_audit_task ON agent_audit (task_id);

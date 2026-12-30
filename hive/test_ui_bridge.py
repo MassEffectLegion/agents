@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """rest341: test_ui_bridge.py v2 — автотест UI-моста v0.5.0 (S2/S7).
 
-Импорт agent_tab из git-стейджа + 8 функций _js_* с фейк-AgentService.
+Импорт agent_tab из собственного дерева (каталог теста) + 8 функций _js_* с фейк-AgentService.
 LLM/сеть НЕ нужны. Ожидание: PASS=N FAIL=0.
 """
 import json, os, sys, shutil, sqlite3, hashlib, tempfile
 
-ST = r"E:\df_agents\key_gemma\workspace\tools\199251a8\git_stage\hive"
+ST = os.path.dirname(os.path.abspath(__file__))  # rest25: само-локация (ранее хардкод git_stage key_gemma — нет на 1.33)
 sys.path.insert(0, ST)
 
 PASS, FAIL = 0, 0
@@ -232,8 +232,10 @@ con.close()
 
 # --- 6) v05_dev отсутствует -> graceful (сбрасываем sys.modules + кэш) ---
 real_dir = os.path.join(ST, "v05_dev")
-os.rename(real_dir, real_dir + "_hidden")
+renamed = False
 try:
+    os.rename(real_dir, real_dir + "_hidden")
+    renamed = True
     for k in list(sys.modules):
         if k in ("kg_settings", "tools_pipeline") or k.startswith(("kg_", "tools_pipeline")):
             del sys.modules[k]
@@ -244,7 +246,8 @@ try:
     r = agent_tab._js_tools_pending(a6)
     chk("no_v05.tools_graceful", r.get("ok") is False, r.get("error"))
 finally:
-    os.rename(real_dir + "_hidden", real_dir)
+    if renamed:
+        os.rename(real_dir + "_hidden", real_dir)
     for k in list(sys.modules):
         if k in ("kg_settings", "tools_pipeline"):
             del sys.modules[k]

@@ -111,7 +111,7 @@ def _llm_cfg(ctx):
     """(base_url, token, model) из cfg/ctx, с дефолтами hive."""
     cfg = ctx.get("cfg")
     base = (ctx.get("api_url") or getattr(cfg, "api_url", None)
-            or "https://api.example.com/v1")
+            or "https://api.aihive.dfcloud.ru/v1")
     token = ctx.get("token") or getattr(cfg, "token", None) or ""
     model = (ctx.get("chat_model") or getattr(cfg, "chat_model", None)
              or getattr(cfg, "model", None) or "")

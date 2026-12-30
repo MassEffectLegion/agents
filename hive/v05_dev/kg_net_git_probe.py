@@ -32,6 +32,6 @@ def chk(host, port, t=2.0):
         return "CLOSED"
 
 for port in [80, 3000, 3001, 22, 9000]:
-    print("127.0.0.1:%d ->" % port, chk("127.0.0.1", port))
-print("VPN recheck 127.0.0.1:22 ->", chk("127.0.0.1", 22, 4.0))
-print("dfcloud 443 ->", chk("aihive.example.com", 443, 4.0))
+    print("192.0.2.88:%d ->" % port, chk("192.0.2.88", port))
+print("VPN recheck 198.51.100.32:22 ->", chk("198.51.100.32", 22, 4.0))
+print("dfcloud 443 ->", chk("aihive.dfcloud.ru", 443, 4.0))

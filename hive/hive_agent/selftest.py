@@ -525,9 +525,9 @@ def test_p0_v036(tmp, cfg, store):
         cfg.zabbix = {}
 
     # 11.2 P0-2a: нормализация base_url
-    assert ext.normalize_api_base("https://pm.example.com")[0] == "https://pm.example.com"
-    b, notes = ext.normalize_api_base("https://pm.example.com/browse/SUP-123")
-    assert b == "https://pm.example.com" and notes, (b, notes)
+    assert ext.normalize_api_base("https://pm.datafort.ru")[0] == "https://pm.datafort.ru"
+    b, notes = ext.normalize_api_base("https://pm.datafort.ru/browse/SUP-123")
+    assert b == "https://pm.datafort.ru" and notes, (b, notes)
     b2, _ = ext.normalize_api_base("https://host/jira/browse/SUP-1")
     assert b2 == "https://host/jira", b2          # префикс монтажа сохраняем
     b3, _ = ext.normalize_api_base("http://zbx.local/api_jsonrpc.php")
@@ -546,16 +546,16 @@ def test_p0_v036(tmp, cfg, store):
                                        "url": "https://x/y", "json": {"a": 1}}) is None
 
     # 11.2c: jira_base берёт корень из «плохого» конфига и честно это сообщает
-    cfg.jira = {"base_url": "https://pm.example.com/browse/SUP-1", "token": "T"}
+    cfg.jira = {"base_url": "https://pm.datafort.ru/browse/SUP-1", "token": "T"}
     try:
         cfgj, e = ext._jira_base(ctx)
-        assert e is None and cfgj["base"] == "https://pm.example.com", (cfgj, e)
+        assert e is None and cfgj["base"] == "https://pm.datafort.ru", (cfgj, e)
         assert cfgj["notes"], cfgj
     finally:
         cfg.jira = {}
 
     # 11.3 P0-3: config_selfcheck — маскирование (значение токена НЕ уходит)
-    cfg.jira = {"base_url": "https://pm.example.com", "token": "SUPERSECRET-jira-1234567890"}
+    cfg.jira = {"base_url": "https://pm.datafort.ru", "token": "SUPERSECRET-jira-1234567890"}
     cfg.http = {"secrets": {"zbx_pass": "SUPERSECRET-zbx-987"}}
     try:
         r = json.loads(tools.call("config_selfcheck", ctx, {}))

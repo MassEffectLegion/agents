@@ -5,8 +5,13 @@
     "sleep_minutes": 60,
     "queue": true
   },
-  "api_url": "https://api.example.com/v1",
-  "token": "",
+  "ui": {
+    "font_scale": 1.0,
+    "_comment": "0.9.14 п.6: масштаб шрифта интерфейса (слайдер «Интерфейс» 0.8-1.6; диапазон 0.5-2.0)"
+  },
+  "_comment_dpapi": "0.9.15.1 (P0-2): секретные значения config.json (ключи с token/api_key/password/secret/... и секции llm/agents/telegram) сохраняются в формате dpapi_v1:<base64> — шифртекст Windows DPAPI (CURRENT_USER). Открытое значение в файле тоже читается (compat, upgrade при следующем сохранении). Плейсхолдер ниже — НЕ настоящий шифртекст.",
+  "api_url": "https://api.aihive.dfcloud.ru/v1",
+  "token": "dpapi_v1:<base64-шифртекст-DPAPI-CURRENT_USER>",
   "chat_model": "deepseek-v4.1-flash-df",
   "vision_model": "deepseek-v4.1-flash-df",
   "vision_fallbacks": [
@@ -21,6 +26,7 @@
   "gen_size": "1024x1024",
   "gen_n": 1,
   "theme": "dark",
+  "_comment_workspace_tools": "0.9.14 п.11: при старте задачи автоматически создаются каталоги инструментов: <workdir>/workspace/tools/<task_id>/ (одноразовые скрипты) и <workdir>/tools/ (проверенные, на переиспользование). Правило зашито в system-prompt (YAML v05_dev/prompts).",
   "agent": {
     "model": "qwen3.8-27b-df",
     "workdirs": [],
@@ -32,6 +38,7 @@
     "max_tool_result_chars": 8000,
     "_comment_tool_result": "v0.4.4: потолок длины tool-результата, попадающего в модель (в истории сессии по-прежнему полная версия). 0 = как раньше (20000 в UI / без ограничения в контексте).",
     "sqlite_self_access": true,
+    "allow_self_db": true,
     "_comment_sqlite": "v0.4.4: разрешить sqlite_query/schema/execute доступ к БД самого агента (hive.db рядом с exe) — нужно для само-диагностики. Чтение config.json по-прежнему закрыто PathGuard. Свой список путей: sqlite_allow: [\"C:\\work\\data.db\"]; запрет: sqlite_deny: [\"secrets\"]",
     "sqlite_allow": [],
     "max_tokens": 4096,
@@ -58,6 +65,8 @@
   "_COMMENT_http": "v0.3.2: REST-интеграции. СЕКРЕТЫ ХРАНИТЬ ТОЛЬКО ЗДЕСЬ (config.json), в чат/аргументы не вводить. allowed_hosts — белый список (пусто = все, но 169.254/0-сеть закрыты всегда; loopback — по allow_loopback).",
   "http": {
     "allowed_hosts": [],
+    "allow_all_hosts": false,
+    "_comment_allow_all_hosts": "0.9.14 п.В (fail-closed): пустой allowed_hosts теперь НЕ означает «разрешено всё». true = старая семантика (автоматически для конфигов до 0.9.14); false = только белый список + хосты настроенных интеграций (jira/zabbix/itcrm/confluence/api_url)",
     "allow_loopback": false,
     "follow_redirects": false,
     "timeout": 20,
@@ -73,7 +82,7 @@
     "base_url": "",
     "token": "",
     "_comment": "или username+password (basic)",
-    "_comment_base_url": "base_url = КОРЕНЬ системы (https://pm.example.com), НЕ ссылка на задачу /browse/KEY и не /rest/... — лишнее харнес срежет сам и сообщит в ответе (v0.4.0)"
+    "_comment_base_url": "base_url = КОРЕНЬ системы (https://pm.datafort.ru), НЕ ссылка на задачу /browse/KEY и не /rest/... — лишнее харнес срежет сам и сообщит в ответе (v0.4.0)"
   },
   "zabbix": {
     "url": "",
@@ -93,7 +102,7 @@
     "token": "",
     "context_path": "",
     "api_prefix": "/rest/api",
-    "_comment": "v0.4.1 (9686f513 P0-3): Confluence (техдоки). base_url = КОРЕНЬ системы (https://confluence.example.com), не ссылка на страницу. Креды: token = PAT Confluence (Bearer-токен Jira НЕ подходит) ИЛИ username+password SSO. Если confluence.* пусто, а jira.username+password заданы — агент возьмёт их (общий SSO) и честно скажет об этом в auth_notes. context_path = wiki, если система сидит на /confluence/wiki.",
+    "_comment": "v0.4.1 (9686f513 P0-3): Confluence (техдоки). base_url = КОРЕНЬ системы (https://confluence.datafort.ru), не ссылка на страницу. Креды: token = PAT Confluence (Bearer-токен Jira НЕ подходит) ИЛИ username+password SSO. Если confluence.* пусто, а jira.username+password заданы — агент возьмёт их (общий SSO) и честно скажет об этом в auth_notes. context_path = wiki, если система сидит на /confluence/wiki.",
     "_comment_password": "пароль — секрет: хранится только в config.json, наружу отдаётся маска"
   },
   "itcrm": {

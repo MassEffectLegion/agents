@@ -138,6 +138,8 @@ class Queue:
                 ("logic", "TEXT"),
                 ("depends_on", "TEXT"),
                 ("retry_after", "TEXT"),
+                # 0.9.17 P8-бэк: навык задачи (skills/<name>/SKILL.md | legacy yaml)
+                ("skill", "TEXT"),
             )
             for name, decl in ADD:
                 if name not in cols:
@@ -296,7 +298,8 @@ class Queue:
     def enqueue(self, title: str, prompt: str, level: str = "basic", priority: int = 5,
                 scheduled_at: str | None = None, level_opts: dict | None = None,
                 max_cost_rub: float | None = None, max_minutes: int | None = None,
-                role: str | None = None, logic: str | None = None) -> int:
+                role: str | None = None, logic: str | None = None,
+                skill: str | None = None) -> int:
         """0.6.1 (079a96cf): +role/logic (R5/R6).
 
         ВКЛЮЧАЕТСЯ в INSERT только при не-None — на схеме v3 (колонок нет)
@@ -304,19 +307,28 @@ class Queue:
         """
         if level not in LEVELS:
             raise ValueError(f"level must be one of {LEVELS}")
-        if not title.strip() or not prompt.strip():
-            raise ValueError("title and prompt are required")
+        # 0.9.14 п.7 (HR 2ad4c479): название задачи опционально — заполняет агент
+        # при старте (первая строка prompt). Обязателен только prompt.
+        if not prompt.strip():
+            raise ValueError("prompt is required")
+        _title = title.strip()
+        if not _title:
+            _title = (prompt.strip().split("\n")[0][:60]).strip() or "задача без названия"
         with _connect(self.db_path) as con:
             cols = ["title", "prompt", "level", "priority", "scheduled_at",
                     "level_opts", "max_cost_rub", "max_minutes", "created_at",
                     "updated_at"]
-            vals: list = [title.strip(), prompt.strip(), level, int(priority),
+            vals: list = [_title, prompt.strip(), level, int(priority),
                           scheduled_at, _j(level_opts or {}), max_cost_rub,
                           max_minutes, now(), now()]
             if role is not None:
                 cols.append("role"); vals.append(str(role))
             if logic is not None:
                 cols.append("logic"); vals.append(str(logic))
+            # 0.9.17 P8-бэк: навык задачи — только при не-None (старая схема
+            # без колонки skill: поведение прежнее, как у role/logic).
+            if skill is not None and str(skill).strip():
+                cols.append("skill"); vals.append(str(skill).strip())
             cur = con.execute(
                 "INSERT INTO task_queue(%s) VALUES(%s)"
                 % (",".join(cols), ",".join("?" for _ in cols)), vals)
@@ -463,6 +475,21 @@ class Queue:
                 reaped.append(t)
             con.commit()
         return reaped
+
+    def lease_expired(self) -> list[dict]:
+        """0.9.19 FIX-4 (c): read-only — задачи in_progress с истёкшим lease.
+
+        Для UI-маркера (agent_tab._js_task_view): человек видит «⚠ lease истёк»
+        до того, как reaper вернёт задачу в очередь (следующий тик).
+        """
+        ts = now()
+        with _connect(self.db_path) as con:
+            rows = con.execute(
+                "SELECT id, title, worker_id, lease_until, attempt "
+                "FROM task_queue WHERE status='in_progress' "
+                "AND lease_until IS NOT NULL AND lease_until < ? ORDER BY id",
+                (ts,)).fetchall()
+        return [dict(r) for r in rows]
 
     def finish(self, task_id: int, status: str, result_tail: str | None = None,
                error: str | None = None, note: dict | None = None) -> bool:
@@ -674,6 +701,61 @@ class Queue:
                 self._log(con, r["task_id"], "answer", {"request_id": request_id, "a": answer[:300]})
             con.commit()
             return True
+
+    # 0.9.14 п.2 (HR 2ad4c479): дополнение/вопрос к ДЕЙСТВУЮЩЕЙ задаче —
+    # человек пишет прямо в сессию работающего агента (без создания новой задачи).
+    # Сообщение попадает в messages(session_id, role='user', step=999); движок
+    # (agent_loop._run_inner) дренчит такие сообщения перед каждым запросом к
+    # модели и подмешивает их в контекст. Если сессии ещё нет — задача не
+    # запущена: ok=False, reason='no_session'.
+    def inject(self, task_id: int, text: str) -> dict:
+        with _connect(self.db_path) as con:
+            r = con.execute("SELECT id,status,session_id FROM task_queue WHERE id=?",
+                            (int(task_id),)).fetchone()
+            if r is None:
+                return {"ok": False, "reason": "no_task"}
+            sid = r["session_id"]
+            if not sid:
+                # fallback: последняя сессия задачи (запущена, но session_id
+                # в task_queue ещё не проставлен)
+                r2 = con.execute(
+                    "SELECT session_id FROM task_runs WHERE task_id=? "
+                    "AND session_id IS NOT NULL ORDER BY id DESC LIMIT 1",
+                    (int(task_id),)).fetchone()
+                sid = (r2[0] if r2 is not None else None)
+            if not sid:
+                return {"ok": False, "reason": "no_session",
+                        "hint": "задача не запущена — сессии ещё нет"}
+            t = str(text or "").strip()
+            if not t:
+                return {"ok": False, "reason": "empty"}
+            cur = con.execute(
+                "INSERT INTO messages (session_id, step, role, content, tool_calls, created_at) "
+                "VALUES (?,?,?,?,'[]',?)",
+                (sid, 999, "user", t, now()))
+            msg_id = int(cur.lastrowid)
+            self._log(con, int(task_id), "info", {"event": "inject", "msg_id": msg_id, "t": t[:300]})
+            con.commit()
+            return {"ok": True, "msg_id": msg_id, "session_id": sid,
+                    "task_status": r["status"]}
+
+    # 0.9.14 п.5 (HR 2ad4c479): участники задачи + роли (task_participants,
+    # schema_v3.sql) — видимость «кто работает/ревью/координация» на доске.
+    # UPSERT: повторный вызов обновляет роль того же агента. Best-effort:
+    # схема v3 ещё не применена -> молча пропускаем (доска работает).
+    def participants(self, task_id: int, agent: str, role: str, note: str = "") -> None:
+        try:
+            with _connect(self.db_path) as con:
+                con.execute(
+                    "INSERT INTO task_participants(task_id,agent,role,joined_at,note) "
+                    "VALUES(?,?,?,?,?) ON CONFLICT(task_id,agent) DO UPDATE SET "
+                    "role=excluded.role, note=COALESCE(NULLIF(excluded.note,''),"
+                    "task_participants.note)",
+                    (int(task_id), str(agent or "agent")[:60],
+                     str(role or "executor")[:20], now(), (note or "")[:200] or None))
+                con.commit()
+        except sqlite3.Error:
+            pass  # нет таблицы task_participants (схема < v3) — роли не критичны
 
     def pending_questions(self) -> list[dict]:
         with _connect(self.db_path) as con:

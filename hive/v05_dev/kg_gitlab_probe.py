@@ -5,8 +5,8 @@ env = dict(os.environ)
 env["GIT_TERMINAL_PROMPT"] = "0"   # запретить интерактивный запрос логина (иначе висит)
 env["GCM_INTERACTIVE"] = "never"
 
-for url in ["http://127.0.0.1/root/hive.git",
-            "http://127.0.0.1/root/hive.git/info/refs?service=git-upload-pack"]:
+for url in ["http://192.0.2.88/root/hive.git",
+            "http://192.0.2.88/root/hive.git/info/refs?service=git-upload-pack"]:
     try:
         r = subprocess.run([GIT, "ls-remote", "--heads", url], capture_output=True, text=True,
                            timeout=45, env=env, shell=False)
@@ -19,10 +19,10 @@ for url in ["http://127.0.0.1/root/hive.git",
 
 # что реально отдаёт проект: ищем признаки "Project Not Found" vs "Sign in"
 import urllib.request, urllib.error
-for url in ["http://127.0.0.1/root/hive",
-            "http://127.0.0.1/root/hive.git/info/refs?service=git-upload-pack",
-            "http://127.0.0.1/api/v4/projects/root%2Fhive",
-            "http://127.0.0.1/help"]:
+for url in ["http://192.0.2.88/root/hive",
+            "http://192.0.2.88/root/hive.git/info/refs?service=git-upload-pack",
+            "http://192.0.2.88/api/v4/projects/root%2Fhive",
+            "http://192.0.2.88/help"]:
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "kg-probe"})
         r = urllib.request.urlopen(req, timeout=8)

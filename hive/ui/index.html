@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <div id="ui-health-banner" class="hidden"></div>
   <!-- Экран настроек -->
   <div id="settings-screen" class="screen">
     <div class="settings-card">
@@ -14,7 +15,7 @@
       <p class="sub">Подключение к OpenAI-совместимому API (aihive / dfcloud)</p>
 
       <label>API URL</label>
-      <input id="api-url" type="text" placeholder="https://api.example.com/v1">
+      <input id="api-url" type="text" placeholder="https://api.aihive.dfcloud.ru/v1">
 
       <label>API-токен</label>
       <div class="token-row">
@@ -35,7 +36,7 @@
   <!-- Основной экран -->
   <div id="main-screen" class="screen hidden">
     <header class="topbar">
-      <span class="brand">hive</span>
+      <span class="brand">hive <span id="hive-ver" class="hint">v0.9.19</span></span>
       <span id="status-line" class="status-line"></span>
       <button id="btn-settings" class="btn-ghost" title="Настройки">⚙</button>
     </header>
@@ -50,6 +51,10 @@
       <!-- 0.9.1 (HR 2deffcc6): Беклог и Архив — отдельные вкладки -->
       <button class="tab" data-tab="backlog">Беклог</button>
       <button class="tab" data-tab="archive">Архив</button>
+      <!-- 0.9.17 P6-UI: «Навыки» — ОТДЕЛЬНАЯ вкладка (наборы инструментов / навыки / MCP — три разных раздела) -->
+      <button class="tab" data-tab="skills">Навыки</button>
+      <!-- 0.9.18 P-MCP: «MCP» — полноправная вкладка рядом с «Навыки» -->
+      <button class="tab" data-tab="mcp">MCP</button>
     </nav>
 
     <div id="tab-chat" class="tab-panel">
@@ -136,15 +141,19 @@
          действий и состояние сна. Бэкенд: v05_dev/kg_queue.py через UI-мост task_*
          (agent_tab.py). Классы берём у вкладки «Настройки» (agent-wrap/settings-sec),
          своей разметки в этом UI нет. -->
+    <!-- 0.9.16 P6 (5d949f34): раскладка #tab-tasks — .tk-layout с grid-template-areas:
+         форма слева (form), доска задач в центре (board), «Вопросы агента» — снизу
+         длинной плашкой на всю ширину (questions). Раньше был .settings-grid (auto-fit),
+         из-за чего доска не была в центре, а вопросы стояли в верхнем ряду. -->
     <div id="tab-tasks" class="tab-panel hidden">
       <div class="agent-wrap">
         <div id="tk-broken" class="settings-broken hidden"></div>
-        <div class="settings-grid">
-          <section class="settings-sec">
+        <div class="tk-layout">
+          <section class="settings-sec tk-form">
             <h3>Новая задача <button id="tk-refresh" class="btn-ghost" type="button"
                  title="Обновить">⟳</button><span id="tk-count" class="hint"></span></h3>
             <label>Название <input id="tk-title" type="text"
-                   placeholder="напр. собрать отчёт за неделю"></label>
+                   placeholder="(необязательно — агент назовёт сам) напр. отчёт за неделю"></label>
             <label>Текст задачи <textarea id="tk-prompt" rows="3"
                    placeholder="что агент должен сделать, подробно"></textarea></label>
             <label>Уровень работы
@@ -153,6 +162,13 @@
                 <option value="mid">средний — 1 агент, 2 модели (проверка качества)</option>
                 <option value="high">высокий — 3 агента + воркеры</option>
               </select></label>
+            <!-- 0.9.17 P8: навык задачи. Опции (кроме «без навыка») наполняет
+                 agent.js loadTaskSkills() из api().settings_view().skills —
+                 тот же bridge, что раздел «Навыки» в настройках. -->
+            <label>Навык
+              <select id="task-skill" title="навык (профиль компетенции) для этой задачи; пусто = без навыка">
+                <option value="">без навыка</option>
+              </select></label>
             <!-- 0.9.7 F3 (d7152571, жалоба 4): выбор воркеров при создании задачи -->
             <label>Воркеров (саб-агенты finish_task)
               <input id="tk-workers" type="number" min="0" max="2" value=""
@@ -160,6 +176,12 @@
             <label class="check" id="tk-extra-team-row" style="display:none">
               <input id="tk-extra-team" type="checkbox">
               рой доп-агентов (клоны моделей основных агентов; третья БД)</label>
+            <!-- 0.9.19 FIX-5 (P5): явный флаг «разрешить доп. воркеров/рой».
+                 По умолчанию СНЯТ: mid-review и sub_team гатятся им в диспетчере
+                 (level_opts.allow_extra; имя поля фиксировано — стык FIX-5). -->
+            <label class="check" id="tk-allow-extra-row">
+              <input id="tk-allow-extra" type="checkbox">
+              разрешить доп. воркеров / рой (по умолчанию выкл)</label>
             <!-- 0.9.4 (SOW HR 1ffb7aa0): поле «Модель для задачи» удалено;
                  модель агента задаётся в «Режиме работы агента» (Настройки). -->
 <div class="tk-row">
@@ -181,12 +203,7 @@
             <div id="tk-sleep" class="hint"></div>
           </section>
 
-          <section class="settings-sec">
-            <h3>Вопросы агента <span class="hint">— без ответа задача не продолжится</span></h3>
-            <div id="tk-questions"><span class="hint">нет открытых вопросов</span></div>
-          </section>
-
-<section class="settings-sec tk-wide">
+<section class="settings-sec tk-board-sec">
             <h3>Доска задач <span class="hint">— «Закрыть ✓» ставит done только по Вашему решению</span></h3>
             <table class="tk-board">
               <thead><tr>
@@ -195,7 +212,19 @@
               </tr></thead>
               <tbody id="tk-board"><tr><td colspan="11" class="hint">очередь пуста</td></tr></tbody>
             </table>
+            <!-- 0.9.16 P3 (5d949f34): переключатель «базовая / расширенная» история.
+                 Данные уже разделены на 3 массива (messages/tool_events/items) —
+                 фильтр чисто в UI (showTaskHistory(id, mode)). -->
+            <div class="tk-hist-tabs">
+              <button class="tk-hist-tab active" data-mode="base" type="button">Базовая история</button>
+              <button class="tk-hist-tab" data-mode="full" type="button">Расширенная (tool-вызовы)</button>
+            </div>
             <div id="tk-history" class="tk-history hidden"></div>
+          </section>
+
+          <section class="settings-sec tk-questions-sec">
+            <h3>Вопросы агента <span class="hint">— без ответа задача не продолжится</span></h3>
+            <div id="tk-questions"><span class="hint">нет открытых вопросов</span></div>
           </section>
         </div>
       </div>
@@ -248,11 +277,95 @@
       </div>
     </div>
 
+    <!-- 0.9.17 P6-UI: вкладка «Навыки (Skills)» — ОТДЕЛЬНАЯ от «Инструменты агента»
+         и «MCP-серверы» (замечание человека: наборы инструментов одно, скилы другое,
+         mcp третье). Список — api().settings_view().skills (тот же bridge, что рисовал
+         раздел «Навыки» в настройках); каталог навыка skills/<name>/SKILL.md +
+         references/, scripts/ (формат вводит бэкенд, key_dsf4 ЦИКЛ-4). -->
+    <div id="tab-skills" class="tab-panel hidden">
+      <div class="agent-wrap">
+        <div class="settings-grid">
+          <section class="settings-sec tk-wide">
+            <h3>Навыки (Skills) <button id="sk-refresh" class="btn-ghost" type="button" title="Обновить">⟳</button></h3>
+            <div class="hint">Навык = каталог <code>skills/&lt;имя&gt;/SKILL.md</code> (frontmatter name/description,
+              тело — промпт) + <code>references/</code>, <code>scripts/</code>. Активный навык добавляет свой
+              промпт к системному и может сузить инструменты. Карантин (danger-скан) — навык виден, но выбрать нельзя.</div>
+            <div class="tk-row">
+              <label>Каталог навыков <input id="sk-dir" type="text" readonly placeholder="(путь появится после загрузки)"></label>
+              <button id="sk-dir-open" class="btn-ghost" type="button" title="Открыть каталог навыков">📂</button>
+            </div>
+            <!-- 0.9.18 P-SKILLS-DIR (HTQ a2b42ef8): каталог навыков человека.
+                 «Инициализация» = выбрать каталог -> mkdir + 3 примера навыка +
+                 запись skills.dir в app_settings (горячий подхват <=1.5 с).
+                 Пока не настроен — навыки ищутся по прежним кандидатам и путь
+                 может быть временным (_MEIxxxx из PyInstaller): это и лечим. -->
+            <div class="tk-row">
+              <button id="sk-init" class="btn-secondary" type="button">⚙ Инициализация каталога навыков…</button>
+              <span id="sk-init-hint" class="hint"></span>
+            </div>
+            <div id="sk-list"></div>
+            <h3>Создать пример навыка</h3>
+            <div class="tk-row">
+              <button id="sk-ex-security" class="btn-secondary" type="button">security</button>
+              <button id="sk-ex-doc-writer" class="btn-secondary" type="button">doc_writer</button>
+              <button id="sk-ex-postgres-expert" class="btn-secondary" type="button">postgres_expert</button>
+              <button id="sk-add-dir" class="btn-secondary" type="button">＋ Добавить каталог…</button>
+              <span id="sk-hint" class="hint"></span>
+            </div>
+            <h3>Просмотр SKILL.md <span class="hint">(read-only)</span></h3>
+            <div id="sk-view-path" class="hint"></div>
+            <pre id="sk-view" class="sk-view">выберите навык в списке выше → кнопка «SKILL.md»</pre>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <!-- 0.9.18 P-MCP: вкладка «MCP» — полноправная (рядом с «Навыки»): список серверов
+         + добавление/удаление (name, transport stdio|http, command/url, args).
+         Данные — settings_view().mcp_servers (тот же bridge, что рисовал раздел в настройках). -->
+    <div id="tab-mcp" class="tab-panel hidden">
+      <div class="agent-wrap">
+        <div class="settings-grid">
+          <section class="settings-sec tk-wide">
+            <h3>MCP-серверы <button id="mcp-refresh" class="btn-ghost" type="button" title="Обновить">⟳</button></h3>
+            <div class="hint">MCP-сервер = внешний процесс (stdio) или HTTP-эндпоинт, чьи инструменты агент видит как
+              <code>mcp:&lt;сервер&gt;/&lt;инструмент&gt;</code>. Вызов любого MCP-инструмента — только через подтверждение человека.</div>
+            <div id="mcp-list"></div>
+            <h3>Добавить MCP-сервер</h3>
+            <div class="tk-row">
+              <label>Имя <input id="mcp-name" type="text" placeholder="например filesystem"></label>
+              <label>Транспорт
+                <select id="mcp-transport">
+                  <option value="stdio">stdio</option>
+                  <option value="http">http</option>
+                </select>
+              </label>
+            </div>
+            <div class="tk-row">
+              <label>command <input id="mcp-command" type="text" placeholder="npx / python / путь к exe"></label>
+              <label>url <input id="mcp-url" type="text" placeholder="http://127.0.0.1:8080/mcp"></label>
+            </div>
+            <div class="tk-row">
+              <label>args <input id="mcp-args" type="text" placeholder="-y @modelcontextprotocol/server-filesystem C:/work"></label>
+              <button id="mcp-add" class="btn-primary" type="button">＋ Добавить</button>
+              <span id="mcp-hint" class="hint"></span>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
     <!-- v0.5.0 (199251a8): вкладка «Настройки» — единый экран (S2/S7, kg_settings) -->
     <div id="tab-settings" class="tab-panel hidden">
       <div class="agent-wrap">
         <div id="settings-root" class="settings-root">
           <div id="settings-broken" class="settings-broken hidden"></div>
+          <!-- 0.9.14 п.1 (HR 2ad4c479): настройки применяются после перезапуска —
+               UI называет, какие именно, и даёт кнопку перезапуска -->
+          <div id="set-restart-banner" class="settings-broken hidden" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <span id="set-restart-text"></span>
+            <button id="set-restart-btn" class="btn-secondary" type="button">Перезапустить сейчас</button>
+          </div>
           <div class="settings-grid">
             <details class="settings-acc"><summary>Модель API</summary><section class="settings-sec">
               <h3>Модель API</h3>
@@ -261,6 +374,14 @@
                 <input id="set-token" type="password" placeholder="пусто = не менять"></label>
               <!-- 0.8.1 (R6, HR 1fe4d90e): «Модель (чат)» убрана — чат доступен
                    по всем моделям, выбор модели у чата на первом экране -->
+            </section></details>
+            <details class="settings-acc" open><summary>Интерфейс</summary><section class="settings-sec">
+              <!-- 0.9.14 п.6: масштаб шрифта (человек: «шрифт в истории слишком мелкий») -->
+              <h3>Интерфейс</h3>
+              <label>Масштаб шрифта <span id="set-font-scale-val" class="hint">1.00×</span></label>
+              <input id="set-font-scale" type="range" min="0.8" max="1.6" step="0.05" value="1.0"
+                     style="width:100%">
+              <div class="hint">Применяется сразу (live); фиксируется по «Сохранить» (ui.font_scale).</div>
             </section></details>
             <details class="settings-acc"><summary>Каталоги и БД</summary><section class="settings-sec">
               <h3>Каталоги и БД</h3>
@@ -296,8 +417,8 @@
                 <option value="mid">средний (ALPHA + BRAVO)</option>
                 <option value="high">высокий — рой (ALPHA/BRAVO/CHARLIE + DELTA)</option>
               </select>
-              <!-- 0.9.8 S5 (0b330c39): ручное имя агента (пусто = НАТО) -->
-              <label class="mode-cell" title="имя основного агента; пусто — автNombre из классификации НАТО">имя <input id="agent-custom-name" type="text" maxlength="24" placeholder="пусто = НАТО"></label>
+              <!-- 0.9.17 P4: ручное имя агента (пусто = по умолчанию alfa\bravo\charlie) -->
+              <label class="mode-cell" title="имя основного агента; если не введено — используется alfa\bravo\charlie, и так далее">имя <input id="agent-custom-name" type="text" maxlength="24" placeholder="по умолчанию: alfa\bravo\charlie (если не введено)"></label>
 <!-- 0.8.1 (R5, HR 1fe4d90e): «роль» убрана — конфликтовала с
                    «Логикой работы агентов» (serial/peer2peer) -->
             </div>
@@ -388,7 +509,10 @@
               <label class="check"><input id="set-limits-on" type="checkbox">
                 применять лимиты (по умолчанию выключены)</label>
               <label>Макс. шагов <input id="set-max-steps" type="number" min="1" max="500"></label>
-              <label>Макс. токенов <input id="set-max-tokens" type="number" min="256" max="200000"></label>
+              <!-- 0.9.19 FIX-0 (SPEC §0, P0): 200000 -> 1000000. Единое
+                   значение во ВСЕХ 4 местах (kg_settings.py, agent_api.py,
+                   ui/index.html, agent_tab.py) — стык FIX-0. -->
+              <label>Макс. токенов <input id="set-max-tokens" type="number" min="256" max="1000000"></label>
               <label>Бюджет, руб/задачу (пусто = без лимита) <input id="set-max-cost" type="number" min="0"></label>
               <label>Бюджет, мин/задачу (пусто = без лимита) <input id="set-max-minutes" type="number" min="0"></label>
               <label class="check"><input id="set-readonly" type="checkbox"> read-only режим</label>
@@ -414,11 +538,27 @@
                    вкладки «Агент» (удалена 0.8.1 HR 1fe4d90e R1, в Настройки не перенесли) -->
               <h3>Созданные инструменты (гейт человека)</h3>
               <div id="set-tools-pending"></div>
-              <h3>Расширения: MCP-серверы <span class="hint">0.9.3 (47aa6c4c): конфиг в config.json → «mcp» (см. config.example.json); включение/выключение и перезапуск — здесь; вызов любого MCP-инструмента агентом — только через подтверждение человека</span></h3>
+            </section></details>
+            <!-- 0.9.17 P6-UI: MCP-серверы — ОТДЕЛЬНЫЙ раздел (не внутри «Инструменты агента»);
+                 навыки вынесены в отдельную вкладку «Навыки» (три раздела не смешиваются). -->
+            <details class="settings-acc"><summary>MCP-серверы</summary><section class="settings-sec">
+              <h3>MCP-серверы <span class="hint">0.9.3 (47aa6c4c): конфиг в config.json → «mcp» (см. config.example.json); включение/выключение и перезапуск — здесь; вызов любого MCP-инструмента агентом — только через подтверждение человека</span></h3>
+              <div class="hint">0.9.18 P-MCP: полноправная вкладка «MCP» —
+                <button id="set-mcp-goto" class="btn-secondary" type="button">Открыть вкладку «MCP»</button></div>
               <div id="set-mcp-servers"></div>
-              <h3>Расширения: НАВЫКИ <span class="hint">0.9.3 (47aa6c4c): YAML-файлы skills/*.yaml рядом с config.json (поставляемые — v05_dev/skills); активный навык добавляет свой промпт к системному и может сузить инструменты (tools_allow/levels); загрузка проходит danger-сканер</span></h3>
-              <div id="set-skills"></div>
-
+            </section></details>
+            <!-- 0.9.18 P-VIS: видимость подключаемых библиотек plugins/ (браузер по CDP,
+                 «глаза и руки» рабочего стола). Данные — settings_view().plugins_status. -->
+            <details class="settings-acc"><summary>Расширения: браузер и рабочий стол</summary><section class="settings-sec">
+              <h3>Расширения: браузер и рабочий стол <span class="hint">0.9.18 P-VIS: подключаемые библиотеки plugins/ (браузер по CDP, «глаза и руки» рабочего стола)</span></h3>
+              <div id="set-plugins-status"></div>
+              <div class="hint">Человек запускает браузер с <code>--remote-debugging-port=9222</code> — агент подключится к его сессии (2FA агенту не нужен).</div>
+            </section></details>
+            <details class="settings-acc"><summary>Навыки (Skills)</summary><section class="settings-sec">
+              <h3>Навыки (Skills)</h3>
+              <div class="hint">0.9.17 P6-UI: навыки вынесены в ОТДЕЛЬНУЮ вкладку «Навыки» —
+                наборы инструментов (здесь), навыки (там) и MCP-серверы (раздел выше) не смешиваются.</div>
+              <button id="set-skills-goto" class="btn-secondary" type="button">Открыть вкладку «Навыки»</button>
             </section></details>
           </div>
         </div>
@@ -429,6 +569,12 @@
           <button id="set-apply" class="btn-primary" type="button">Применить (черновик)</button>
           <button id="set-save" class="btn-primary" type="button">💾 Сохранить в config.json</button>
           <button id="set-repair" class="btn-ghost" type="button">Починить config.json</button>
+          <!-- 0.9.18 P-CFG-DUMP (b): config.json = РЕЗЕРВНАЯ КОПИЯ (не то, что
+               читает агент: источник правды — app_settings, 0.9.17 P1).
+               Кнопка делает защищённый (DPAPI) dump настроек из БД в config.json. -->
+          <button id="set-backup" class="btn-ghost" type="button"
+                  title="Выгрузить действующие настройки из БД в config.json (секреты — DPAPI)">💾 Сохранить резервную копию</button>
+          <span id="set-cfg-note" class="hint">config.json — резервная копия, агент читает БД настроек</span>
           <span id="set-status" class="hint"></span>
         </div>
       </div>
@@ -439,6 +585,7 @@
   <script src="debug_log.js"></script>
   <script src="app.js"></script>
   <script src="agent.js"></script>
+  <script src="health.js"></script>
   <div id="agent-feed" class="agent-feed hidden"></div>
 </body>
 </html>

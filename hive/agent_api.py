@@ -521,6 +521,11 @@ class AgentApiMixin:
                 _src30 = (getattr(self.svc, "cfg", None)
                           or (config if isinstance(config, dict) else None) or {})
                 _cfg30 = AgentConfig.from_dict(dict(_src30))
+                # 0.9.14 п.А: канал к человеку для задач из очереди (legacy-путь M2).
+                # Динамические атрибуты dataclass — replace() в _task_cfg их копирует
+                # из self.cfg (фикс 0.9.14 в kg_dispatcher.py).
+                _cfg30.human_prompt = getattr(self, "human_prompt", None)
+                _cfg30.cred_write = getattr(self, "cred_write", None)
                 disp = kg_dispatcher.Dispatcher(
                     queue=queue_obj,
                     cfg=_cfg30,
@@ -546,13 +551,24 @@ class AgentApiMixin:
         недоступно — не падаем (уровень применится со следующего запуска).
         """
         mp = _m2_max_parallel(level)
+        # 0.9.19 FIX-6 (SPEC §6, P6 root-2): hard-set, не best-effort.
+        # Если движок стартовал ДО смены уровня (basic->high), max_parallel
+        # мог остаться 1. Теперь всегда форсируем + log в UI-ленту.
+        changed = False
         try:
             cur = getattr(disp, "max_parallel", None)
-            if cur is not None and int(cur) != int(mp):
+            if cur is None or int(cur) != int(mp):
                 setattr(disp, "max_parallel", mp)
+                changed = True
         except Exception:  # noqa: BLE001
             pass
         self._agent_max_parallel = mp
+        if changed:
+            try:
+                self._agent_events.put({"type": "info", "task_id": None,
+                                       "text": "0.9.19 FIX-6: max_parallel -> %d (%s)" % (mp, level)})
+            except Exception:  # noqa: BLE001
+                pass
         return mp
 
     # ---------------------------------------------------------------------- #
@@ -775,6 +791,11 @@ class AgentApiMixin:
             agent_cfg.rag_enabled = bool(config.get("rag_enabled", True))
             agent_cfg.rag_top_k = int(config.get("rag_top_k", 5))
             agent_cfg.rerank_enabled = bool(config.get("rerank", False))
+            # 0.9.14 п.А: канал к человеку (await_human/credential_setup) для
+            # одиночного запуска 0.5.x. Без провайдера await_human честно
+            # отказывается (no_human_channel) — fail-closed.
+            agent_cfg.human_prompt = getattr(self, "human_prompt", None)
+            agent_cfg.cred_write = getattr(self, "cred_write", None)
 
             # Store (sqlite) — ОДИН общий на процесс (M2 §А.4)
             db_path = self._app_db_path()   # NEW-T15b/T15 (key_alfa #1905)
@@ -1240,7 +1261,10 @@ class AgentApiMixin:
             _RANGES = {"cycle_restart_percent": (1, 99),
                        "cycle_restart_tokens": (0, 2000000),
                        "max_steps": (1, 500),
-                       "max_tokens": (256, 262144),
+                       # 0.9.19 FIX-0 (SPEC §0, P0): 262144 -> 1000000 —
+                       # тот же потолок, что в kg_settings.set_limits и UI
+                       # (стык FIX-0; человек просил 1 000 000).
+                       "max_tokens": (256, 1000000),
                        "max_context_tokens": (16384, 2000000),
                        "max_minutes": (1, 100000),
                        "max_cost_rub": (0.01, 100000000)}

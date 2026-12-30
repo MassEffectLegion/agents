@@ -171,7 +171,7 @@ def config_selfcheck(ctx, args: dict | None = None) -> str:
     if not sections.get("aihive/llm", {}).get("filled"):
         hints.append("LLM: заполните api_base/api_token (без токена агент не отвечает)")
     if not _filled(getattr(cfg, "jira", {}) or {}):
-        hints.append("Jira: jira.base_url = КОРЕНЬ (https://pm.example.com, БЕЗ /browse/KEY) "
+        hints.append("Jira: jira.base_url = КОРЕНЬ (https://pm.datafort.ru, БЕЗ /browse/KEY) "
                      "+ jira.token (PAT) или username+password")
     if not _filled(getattr(cfg, "zabbix", {}) or {}):
         hints.append("Zabbix: zabbix.url (…/api_jsonrpc.php) + api_token, "
@@ -180,7 +180,7 @@ def config_selfcheck(ctx, args: dict | None = None) -> str:
     if not _filled(_cf):
         _j = getattr(cfg, "jira", {}) or {}
         hints.append(
-            "Confluence: confluence.base_url = КОРЕНЬ (https://confluence.example.com, БЕЗ "
+            "Confluence: confluence.base_url = КОРЕНЬ (https://confluence.datafort.ru, БЕЗ "
             "/pages/...) + confluence.token (PAT Confluence) ИЛИ username+password. "
             + ("Сейчас секция пуста, но jira.username+password заданы — инструменты возьмут их "
                "(общий SSO) при указанном confluence.base_url; свой хост из jira НЕ подставляется."
@@ -198,7 +198,7 @@ def config_selfcheck(ctx, args: dict | None = None) -> str:
                      "иначе файловые инструменты вернут «каталоги не выбраны»")
     if not (http_sec.get("allowed_hosts") if isinstance(http_sec, dict) else None):
         hints.append("http.allowed_hosts пуст = разрешены ВСЕ хосты; для ИБ заполните "
-                     "белый список (pm.example.com, zabbix…)")
+                     "белый список (pm.datafort.ru, zabbix…)")
     _hidden = _hidden_by_allowlist(cfg)
     _hidden_n = _hidden_total(cfg)
     if _hidden_n:
@@ -235,6 +235,9 @@ def config_selfcheck(ctx, args: dict | None = None) -> str:
         "workdirs": [str(x) for x in (getattr(cfg, "workdirs", []) or [])][:10],
         "env_names": sorted((getattr(cfg, "env", {}) or {}).keys())[:30],
         "db_api_url_set": bool(getattr(cfg, "db_api_url", "")),
+        # 0.9.14 п.В: fail-closed по умолчанию; True = старая семантика «пусто = все»
+        "http_allow_all": bool((http_sec or {}).get("allow_all_hosts", False)),
+        "http_allowed_hosts_n": len((http_sec or {}).get("allowed_hosts") or []),
         "secrets": secrets_view,
     }
 

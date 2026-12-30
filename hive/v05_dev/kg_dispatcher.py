@@ -138,7 +138,7 @@ class TaskCtx:
     __slots__ = ("run_id", "task_id", "level", "worker_id", "started_at",
                  "started_mono", "events", "stop", "thread", "session_id",
                  "worker_job_id", "prompt", "last_renew_mono", "lease_lost",
-                 "cancel_requested")
+                 "cancel_requested", "role_name")
 
     def __init__(self, run_id: int, task_id: int, level: str, worker_id: str,
                  started_at: str, started_mono: float, events, stop, prompt: str):
@@ -157,6 +157,7 @@ class TaskCtx:
         self.last_renew_mono = started_mono
         self.lease_lost = False
         self.cancel_requested = False
+        self.role_name = None  # 0.9.14 п.5: имя+роль участника (заполняет _run_task)
 
 
 class Dispatcher:
@@ -228,6 +229,13 @@ class Dispatcher:
             th = threading.Thread(target=self._tick_loop, name="kg-dispatcher-tick",
                                   daemon=True)
             self._tick_thread = th
+        # 0.9.19 FIX-4 (a): startup-reaper — при старте движка немедленно
+        # вернуть зомби (in_progress с истёкшим lease) в очередь. Без этого
+        # слоты max_parallel заняты мёртвыми воркерами до первого тика (~1 с).
+        try:
+            self._reap()
+        except Exception:  # noqa: BLE001 — best-effort
+            pass
         th.start()
 
     def stop(self, grace_sec: float = 5.0) -> None:
@@ -359,6 +367,7 @@ class Dispatcher:
 
     def _tick_once(self) -> None:
         self._reap()          # 1) просроченные аренды -> 'new'
+        self._reap_wj()       # 0.9.19 B1: зомби worker_jobs (терминальные задачи)
         self._renew_due()     # 2) продление аренд активных run'ов
         self._drain_all()     # 3) события циклов -> общий журнал
         if self._sleep_gate():
@@ -466,6 +475,37 @@ class Dispatcher:
                           {"worker_id": t.get("worker_id"),
                            "attempt": t.get("attempt")})
 
+    def _reap_wj(self) -> None:
+        """0.9.19 B1 (SPEC §8): worker_jobs 'running' у терминальных задач -> 'failed'.
+
+        Движок закрывает задачу (done/failed/canceled), но дочерние проходы
+        (mid-review/W7/рой) могли остаться 'running' — человек видит зомби-воркеров.
+        best-effort: любое исключение -> _note_error, тик НЕ падает.
+        """
+        try:
+            from kg_queue import _connect as _kq_connect
+            from kg_queue import now as _kq_now
+            with _kq_connect(self.queue.db_path) as con:
+                rows = con.execute(
+                    "SELECT w.id, w.task_id FROM worker_jobs w "
+                    "WHERE w.status='running' AND w.task_id IN "
+                    "(SELECT id FROM task_queue "
+                    "WHERE status IN ('done','failed','canceled'))"
+                ).fetchall()
+                if not rows:
+                    return
+                ts = _kq_now()
+                for r in rows:
+                    con.execute(
+                        "UPDATE worker_jobs SET status='failed', error=?, "
+                        "finished_at=? WHERE id=? AND status='running'",
+                        ("task_terminal_wj_running", ts, r["id"]))
+                con.commit()
+            self._journal(int(rows[0]["task_id"]), "wj_reaped",
+                          {"count": len(rows)})
+        except Exception as exc:  # noqa: BLE001
+            self._note_error("reap_wj", exc)
+
     def _renew_due(self) -> None:
         """Продление аренд ИЗ ТАЙМЕРА ДИСПЕТЧЕРА. Период = lease_sec/3 (мин. 1 с)."""
         period = max(1.0, float(self.lease_sec) / 3.0)
@@ -548,6 +588,20 @@ class Dispatcher:
             ctx.session_id = session_id
             store.execute("UPDATE task_queue SET session_id=? WHERE id=?",
                           (session_id, tid))
+            # 0.9.14 п.5 (HR 2ad4c479): участник main — имя+роль на доске.
+            # high + workers = coordinator, иначе executor (mid 2-я модель
+            # ниже помечается reviewer). best-effort внутри Queue.participants.
+            try:
+                _p5_role = ("coordinator"
+                            if (not legacy and str(row.get("level")) == "high"
+                                and bool((opts.get("workers") or {}).get("enabled")))
+                            else "executor")
+                _p5_name = _main_name or "ALPHA"
+                self.queue.participants(tid, _p5_name, _p5_role,
+                                        note="main agent (0.9.14 п.5)")
+                ctx.role_name = _p5_name  # для _emit role в main-loop
+            except Exception:  # noqa: BLE001
+                pass  # роли — сервис, не ломают задачу
             # 3) материализация worker_jobs (0.6.1: role по level_opts)
             if self.materialize_worker_jobs:
                 wj_role = "worker"
@@ -591,6 +645,14 @@ class Dispatcher:
                                     tid, model, prompt, w_sess_w,
                                     role="worker", slot=__slot, store=store,
                                     name=w_name_w)
+                                # 0.9.14 п.5: воркер-участник на доске (executor)
+                                try:
+                                    self.queue.participants(
+                                        tid, w_name_w or ("SLOT%d" % __slot),
+                                        "executor",
+                                        note="parallel worker slot%d (0.9.14 п.5)" % __slot)
+                                except Exception:  # noqa: BLE001
+                                    pass
                                 # свой stop: main-ctx.stop -> воркер (стоп задачи
                                 # останавливает и воркеров); воркер на main не влияет.
                                 def _w7_stop_sync(_ev=w_stop_w, _src=ctx.stop):
@@ -606,7 +668,8 @@ class Dispatcher:
                                 loop_w = self._make_loop(
                                     ctx, api_w, w_budget, w_sess_w,
                                     cfg_task=cfg_task, store=store,
-                                    stop_override=w_stop_w)
+                                    stop_override=w_stop_w,
+                                    role_name=w_name_w)  # 0.9.14 п.5
                                 out_w = loop_w.run(prompt, w_sess_w)
                                 w_tail_w = _tail(out_w)
                                 if w_tail_w is None:
@@ -717,7 +780,9 @@ class Dispatcher:
             # 0.6.1 mid: 2-я модель (agent_b) — проход-ревью на той же сессии
             qm_b = (opts.get("models") or {}).get("agent_b") if not legacy else None
             # 0.9.6 W7: mid-review (agent_b) несовместим с parallel-воркерами
-            if qm_b and cfg_task is not self.cfg and _w7_planned == 0:
+            # 0.9.19 FIX-5 (SPEC §5): mid-review гейтится allow_extra задачи
+            _ae_mid = _s5b_bool(_s5b_opts_raw(None, row.get("level_opts")).get("allow_extra"))
+            if qm_b and cfg_task is not self.cfg and _w7_planned == 0 and _ae_mid:
                 try:
                     from dataclasses import replace as _replace
                     cfg_b = _replace(cfg_task, model=str(qm_b))
@@ -727,9 +792,16 @@ class Dispatcher:
                                      "Результат 1-го прохода:\n" + (result_tail or "")[:4000])
                     self._wj_start(tid, str(qm_b), "review", session_id,
                                    role="worker", slot=1, store=store)
+                    # 0.9.14 п.5: вторая модель mid = reviewer на доске
+                    try:
+                        self.queue.participants(tid, str(qm_b), "reviewer",
+                                                note="mid 2nd pass (0.9.14 п.5)")
+                    except Exception:  # noqa: BLE001
+                        pass
                     api_b = self._make_api()
                     loop_b = self._make_loop(ctx, api_b, budget, session_id,
-                                             cfg_task=cfg_b)
+                                             cfg_task=cfg_b,
+                                             role_name=str(qm_b))  # 0.9.14 п.5
                     out_b = loop_b.run(review_prompt, session_id)
                     result_tail = _tail(out_b) or result_tail
                 except Exception as exc:  # noqa: BLE001
@@ -940,7 +1012,16 @@ class Dispatcher:
         else:
             upd["role"] = "agent"
         try:
-            return replace(self.cfg, **upd)
+            _res = replace(self.cfg, **upd)
+            # 0.9.14 п.А: dataclasses.replace() копирует ТОЛЬКО поля dataclass;
+            # динамические атрибуты (human_prompt, cred_write) теряются.
+            # Без них задачи из очереди получают no_human_channel (await_human
+            # не может спросить человека). Копируем из базового self.cfg.
+            for _attr in ("human_prompt", "cred_write"):
+                _v = getattr(self.cfg, _attr, None)
+                if _v is not None:
+                    setattr(_res, _attr, _v)
+            return _res
         except Exception:  # noqa: BLE001
             return self.cfg
 
@@ -968,7 +1049,7 @@ class Dispatcher:
         return None
 
     def _make_loop(self, ctx: TaskCtx, api, budget, session_id: str, cfg_task=None,
-                   store=None, stop_override=None):
+                   store=None, stop_override=None, role_name=None):
         """loop_factory(cfg, api, store, events, stop, task_id, budget, session_id).
 
         0.6.1: cfg_task=None -> self.cfg (legacy; контракт тестов не сломан).
@@ -992,7 +1073,9 @@ class Dispatcher:
             _gr = None
         _lp = AgentLoop(cfg_use, api, store, ctx.events, _stop_use,
                         confirm_cb=self.confirm_cb, granted=_gr,
-                        task_id=ctx.task_id, budget=budget)
+                        task_id=ctx.task_id, budget=budget,
+                        role_name=role_name if role_name is not None
+                        else getattr(ctx, "role_name", None))  # 0.9.14 п.5
         try:                      # живой цикл — чтобы UI-грант применился НЕМЕДЛЕННО
             self._loops.append(_lp)
             if len(self._loops) > 32:
@@ -1284,7 +1367,8 @@ def subagents_mode_for(level, level_opts=None) -> str:
     if lv in ("basic", "mid"):
         return "workers"
     if lv == "high":
-        if _s5b_bool(raw.get("sub_team")):
+        # 0.9.19 FIX-5 (SPEC §5): team гейтится allow_extra (raw)
+        if _s5b_bool(raw.get("sub_team")) and _s5b_bool(raw.get("allow_extra")):
             return "team"
         return "workers"
     return "none"
@@ -1381,7 +1465,9 @@ def _s5b_spawn_extra(dsp, row, opts, result_tail):
     try:
         opts = opts or {}
         extra_cfg = opts.get("extra_team") if isinstance(opts, dict) else None
-        if not (isinstance(extra_cfg, dict) and extra_cfg.get("enabled")):
+        # 0.9.19 FIX-5 (SPEC §5): extra_team гейтится allow_extra (raw из row)
+        _ae_x = _s5b_bool(_s5b_opts_raw(None, (row or {}).get("level_opts")).get("allow_extra"))
+        if not (isinstance(extra_cfg, dict) and extra_cfg.get("enabled") and _ae_x):
             return None
         from hive_agent.store import extraagents_db_path, open_store_for_role  # W4D-096
         from kg_swarm_v3 import SwarmV3, subteam_spawn

@@ -67,7 +67,7 @@ def _cf_base(ctx):
                      "поэтому берём именно username+password.")
     raw = (sec.get("base_url") or sec.get("url") or "").strip()
     if not raw:
-        return None, err("не задан confluence.base_url (например https://confluence.example.com). "
+        return None, err("не задан confluence.base_url (например https://confluence.datafort.ru). "
                          "Заполните в панели «Интеграции»: хост всегда свой, даже когда креды "
                          "взяты из секции jira.")
     if not has_creds and sec.get("_auth_from") != "jira":

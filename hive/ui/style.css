@@ -12,6 +12,8 @@
   --ok: #4caf50;
   --warn: #ffb74d;
   --user: #4fc3f7;
+  /* 0.9.14 п.6: масштаб шрифта (слайдер «Интерфейс» -> documentElement) */
+  --fs: 1;
 }
 
 * { box-sizing: border-box; }
@@ -20,7 +22,7 @@ body {
   font-family: "Segoe UI", Roboto, system-ui, sans-serif;
   background: var(--bg);
   color: var(--text);
-  font-size: 14px;
+  font-size: calc(14px * var(--fs));
   overflow: hidden;
 }
 .hidden { display: none !important; }
@@ -202,7 +204,7 @@ button:hover { background: #35353f; }
 
 .agent-feed {
   flex: 1; overflow-y: auto; background: #1a1a1a; border: 1px solid #333;
-  border-radius: 6px; padding: 8px; font-size: 13px; min-height: 120px;
+  border-radius: 6px; padding: 8px; font-size: calc(13px * var(--fs)); min-height: 120px;
 }
 .agent-block { margin: 4px 0; padding: 4px 8px; border-radius: 4px; white-space: pre-wrap; word-break: break-word; }
 .agent-block.user { background: #2d2d30; color: #4fc3f7; }
@@ -343,16 +345,24 @@ input#agent-model-custom { min-width: 220px; }
 #set-mode-slots label span.slots-name { color: #7fd7c0; font-size: 11px; }
 .set-integ-row { margin: 8px 0; padding: 6px 8px; border: 1px dashed #33415e; border-radius: 6px; }
 .set-integ-row h4 { margin: 0 0 4px; font-size: 12px; color: #e8b349; }
+/* 0.9.14 п.9: строки скиллов — не жёлтые (жёлтый = только интеграции);
+   active = accent, locked = приглушённая (кнопка-замок видна, причина в title) */
+.set-skill-row { margin: 8px 0; padding: 6px 8px; border: 1px dashed #33415e; border-radius: 6px; }
+.set-skill-row h4 { margin: 0 0 4px; font-size: 12px; color: var(--text); }
+.set-skill-row.active h4 { color: var(--accent); }
+.set-skill-row.locked { opacity: .65; }
 .set-pending-row { display: flex; gap: 6px; align-items: center; margin: 4px 0;
-  padding: 4px 6px; border: 1px solid #33415e; border-radius: 6px; font-size: 12px; }
-.set-pending-row .pending-meta { color: #8fa3bf; font-size: 11px; flex: 1; }
+  padding: 4px 6px; border: 1px solid #33415e; border-radius: 6px; font-size: 12px;
+  flex-wrap: wrap; row-gap: 2px; }
+.set-pending-row .pending-meta { color: #8fa3bf; font-size: 11px; flex: 1 1 240px;
+  min-width: 120px; overflow-wrap: anywhere; }
 .set-pending-row button { font-size: 11px; }
 
 /* --- v0.5.2 (1f2e9eab): экран «Задачи» (п.5 приёмки 199251a8) ---------------- */
 .tk-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .tk-row label { flex: 1 1 180px; }
 .tk-wide { grid-column: 1 / -1; }
-.tk-board { width: 100%; border-collapse: collapse; font-size: 12px; }
+.tk-board { width: 100%; border-collapse: collapse; font-size: calc(12px * var(--fs)); }
 .tk-board th, .tk-board td { border-bottom: 1px solid #24344f; padding: 3px 6px;
   text-align: left; vertical-align: top; }
 .tk-board .tk-name { max-width: 260px; overflow: hidden; text-overflow: ellipsis;
@@ -366,8 +376,16 @@ input#agent-model-custom { min-width: 220px; }
 .tk-actions button { margin: 0 2px; font-size: 11px; padding: 2px 6px; }
 .tk-q-text { margin: 3px 0; white-space: pre-wrap; }
 .tk-ans { min-width: 200px; }
-.tk-history { margin-top: 8px; max-height: 220px; overflow: auto; font-size: 11px;
+.tk-history { margin-top: 8px; max-height: 220px; overflow: auto; font-size: calc(11px * var(--fs));
   border-top: 1px solid #24344f; padding-top: 4px; }
+/* 0.9.14 п.3: кнопка «Свернуть» в истории задачи */
+.tk-hist-close {
+  float: right; margin-top: -4px; font-size: 10px; padding: 1px 6px;
+  background: #24344f; color: #8fc7ff; border: 1px solid #33507e; border-radius: 4px;
+  cursor: pointer;
+}
+.tk-hist-close:hover { background: #2d4266; }
+.tk-history .tk-hist-head { font-weight: 700; color: var(--text); }
 .tk-ev { display: flex; gap: 6px; border-bottom: 1px dashed #24344f; }
 .tk-ev-kind { flex: 0 0 70px; color: #8fc7ff; }
 .tk-ev-ts { flex: 0 0 150px; color: #8a8a8a; }
@@ -414,3 +432,63 @@ details.settings-acc > section.settings-sec > h3 { margin-top: 0; }
 }
 .settings-actions-bar .bar-title { font-weight: 700; margin-right: auto; color: var(--accent); }
 .settings-actions-bar .hint { margin: 0; }
+
+/* 0.9.14 п.5 (HR 2ad4c479): роли участников задачи (кто работает/ревью/координация) */
+.tk-roles{display:inline-block;margin-left:4px;vertical-align:middle;}
+.tk-role{display:inline-block;font-size:10px;line-height:1;padding:1px 4px;margin:1px 2px 1px 0;
+  border-radius:8px;background:var(--panel2,#2a2f3a);border:1px solid var(--line,#3a4150);
+  color:var(--text,#dfe3ea);max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.tk-role-coordinator{border-color:#b8860b;color:#ffd54a;}
+.tk-role-executor{border-color:#2e7d32;color:#7bd880;}
+.tk-role-reviewer{border-color:#1565c0;color:#64b5f6;}
+.tk-role-observer{opacity:.8;}
+
+
+/* 0.9.15 (ревью qwen4-max): баннер здоровья UI — громкая диагностика
+   «интерфейс не инициализирован / agent.js не запустился». */
+.ui-health-banner {
+  display: flex; gap: 10px; align-items: flex-start;
+  position: fixed; top: 0; left: 0; right: 0; z-index: 9999;
+  padding: 8px 14px; font-size: 13px; line-height: 1.35; border-bottom: 1px solid;
+}
+.ui-health-banner.hidden { display: none; }
+.ui-health-err { background: #4a1d1d; color: #ffd6d6; border-color: #7a3b3b; }
+.ui-health-warn { background: #4a3d1d; color: #ffe9b0; border-color: #7a6a3b; }
+
+/* ==================================================================
+   0.9.16 (5d949f34) — UI-пакет: P6 / P3 / P4 / P8
+   ================================================================== */
+
+/* --- P6: раскладка вкладки «Задачи» — доска в центре, вопросы снизу --- */
+.tk-layout {
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);   /* форма слева, доска — центр */
+  grid-template-rows: auto 1fr auto;
+  grid-template-areas:
+    "form board"
+    "form board"
+    "questions questions";                        /* вопросы — снизу на всю ширину */
+  gap: 12px;
+  min-height: 0;
+}
+.tk-form          { grid-area: form; align-self: start; }
+.tk-board-sec     { grid-area: board; min-width: 0; }
+.tk-questions-sec { grid-area: questions; }        /* длинная плашка снизу */
+
+/* --- P3: переключатель «базовая / расширенная» история --- */
+.tk-hist-tabs { display: flex; gap: 6px; margin: 6px 0 4px; }
+.tk-hist-tab { font-size: 11px; padding: 2px 8px; border-radius: 6px;
+  background: #16202f; border: 1px solid #33415e; color: #9ecbff; cursor: pointer; }
+.tk-hist-tab.active { background: #24344f; color: #8fc7ff; border-color: #33507e; }
+
+/* --- P4: сводка + раскрывающийся полный отчёт --- */
+.tk-report { margin-top: 6px; }
+.tk-report > summary { cursor: pointer; color: #9ecbff; font-size: 12px; }
+.tk-report > pre { white-space: pre-wrap; word-break: break-word;
+  font-size: calc(11px * var(--fs)); }
+
+/* --- P8: кнопка «💾 Сохранить задачу» в истории --- */
+.tk-hist-save { float: right; margin: -4px 6px 0 0; font-size: 10px; padding: 1px 6px;
+  background: #24344f; color: #8fc7ff; border: 1px solid #33507e; border-radius: 4px;
+  cursor: pointer; }
+.tk-hist-save:hover { background: #2d4266; }

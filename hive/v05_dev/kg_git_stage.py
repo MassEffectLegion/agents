@@ -53,7 +53,7 @@ open(os.path.join(DST, "STAGING_NOTE.md"), "w", encoding="utf-8").write(
     "Источник: E:/df_agents/key_gemma/release/hive_v0.4.4 (принятый релиз).\n"
     "В staging НЕ включены: *.exe (2 x 44 MB), *.zip, сборочные каталоги, config.json (секреты), sqlite-базы.\n"
     "Задача: 199251a8 (v0.5.0). Staging: " + datetime.datetime.now().astimezone().isoformat(timespec="seconds") + "\n"
-    "Push в http://127.0.0.1/root/hive/ - ТОЛЬКО после `git ls-remote` (не затереть чужую историю 0.2.0) и GO человека.\n")
+    "Push в http://192.0.2.88/root/hive/ - ТОЛЬКО после `git ls-remote` (не затереть чужую историю 0.2.0) и GO человека.\n")
 
 if not os.path.isdir(os.path.join(DST, ".git")):
     print("init:", sh([GIT, "init", "-b", "main", DST])[1][:200])
@@ -71,7 +71,7 @@ print("sample:", ", ".join(tracked[:12]))
 # probe gitea на :80 (дешёвый HTTP-запрос)
 try:
     import urllib.request
-    for url in ["http://127.0.0.1/", "http://127.0.0.1/root/hive", "http://127.0.0.1/explore"]:
+    for url in ["http://192.0.2.88/", "http://192.0.2.88/root/hive", "http://192.0.2.88/explore"]:
         try:
             r = urllib.request.urlopen(url, timeout=6)
             body = r.read(400).decode("utf-8", "replace")

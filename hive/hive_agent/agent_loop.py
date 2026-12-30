@@ -36,6 +36,20 @@ SYSTEM_PROMPT = """Ты — агент внутри клиента hive. У те
   «Интеграции» той же вкладки «Агент». Проверка живьём — credential_check.
 - Заверши задачу коротким итогом: что сделано, где результат."""
 
+# 0.9.17 P9(в): правило отчёта человеку. Добавляется и к встроенному SYSTEM_PROMPT,
+# и к YAML-промту (см. _system_prompt: return text + _REPORT_PROMPT_BLOCK) — иначе
+# при загрузке YAML-промта режим×роль правило терялось бы.
+_REPORT_PROMPT_BLOCK = (
+    "\n\n# ОТЧЁТ ЧЕЛОВЕКУ (0.9.17 P9)\n"
+    "- По завершении задачи ВСЕГДА вызывай report_to_human(text=<итог: что сделано, "
+    "где результат>, kind=\"report\") — итог попадёт человеку в панель «Вопросы» "
+    "(human_request). Обычный текст ответа НЕ заменяет report_to_human.\n"
+    "- Нужно решение или ответ человека — report_to_human(text=<вопрос>, "
+    "kind=\"question\"): инструмент запишет вопрос в human_request и подождёт ответ "
+    "до 300 с. Не выдумывай ответ за человека.\n"
+)
+SYSTEM_PROMPT = SYSTEM_PROMPT + _REPORT_PROMPT_BLOCK
+
 
 class StopRequested(Exception):
     pass
@@ -82,6 +96,14 @@ class UsageAccumulator:
 # запускает пересборку schemas/callables у всех живых AgentLoop.
 _LIVE_LOOPS = weakref.WeakSet()
 
+# 0.9.17 P5: предохранитель цикла при limits_enabled=false.
+# ТЗ ссылается на «верх валидатора config.py:797 = 500», но в локальном
+# hive_agent/config.py (305 стр.) валидатора с потолком нет
+# (from_dict: c.max_steps = int(agent.get("max_steps", 20))).
+# Поэтому константа живёт здесь; при появлении валидатора в config.py —
+# брать значение оттуда. Это НЕ «лимит из настроек», а предохранитель.
+_UNLIMITED_STEPS = 500
+
 
 def _all_live_loops():
     try:
@@ -93,8 +115,11 @@ def _all_live_loops():
 class AgentLoop:
     def __init__(self, cfg: AgentConfig, api, store, events: queue.Queue,
                  stop: threading.Event, confirm_cb=None, granted=None,
-                 task_id=None, budget=None):
+                 task_id=None, budget=None, role_name=None):
         self.cfg = cfg
+        # 0.9.14 п.5: имя+роль участника (из диспетчера) — поле role в
+        # событиях _emit: в логах/истории видно, кто что делает.
+        self.role_name = role_name
         self.api = api            # ApiClient: post(path, json=..., timeout=...) -> resp
         self.store = store
         self.events = events
@@ -127,11 +152,25 @@ class AgentLoop:
         # 0.9.3 (47aa6c4c, вариант B): НАВЫК может дополнительно СУЗИТЬ набор
         # инструментов (tools_allow в skills/*.yaml). Пусто = не ограничивать.
         # Действует ПОВЕРХ allowlist — пересечение (набор не расширяется никогда).
+        # 0.9.17 P8-бэк: навык может прийти ИЗ ОЧЕРЕДИ ЗАДАЧ (task_queue.skill) —
+        # проброс task.skill -> cfg.skill ДО сужения tools_allow и ДО _system_prompt
+        # (там cfg.skill уже читается, 0.9.3). Нет таблицы/колонки -> навыка нет.
+        try:
+            if not str(getattr(cfg, "skill", "") or "").strip() and task_id is not None:
+                _sk_row = store.query_one("SELECT skill FROM task_queue WHERE id=?",
+                                          (str(task_id),))
+                if _sk_row and str(_sk_row).strip():
+                    cfg.skill = str(_sk_row).strip()
+        except Exception:  # noqa: BLE001
+            pass
         _skill = str(getattr(cfg, "skill", "") or "").strip()
         if _skill:
             try:
                 from . import skills as _skills
                 meta, _err = _skills.load_skill(_skill)
+                # 0.9.17 P6-бэк: навык = КАТАЛОГ (skills/<name>/SKILL.md) или
+                # legacy yaml; meta несёт prompt + dir (каталог навыка) + path.
+                self._skill_meta = meta or {}
                 tow = [t for t in ((meta or {}).get("tools_allow") or []) if t]
                 if tow:
                     tow_set = set(tow)
@@ -148,10 +187,26 @@ class AgentLoop:
         except Exception:  # noqa: BLE001
             pass
 
+    # ---------- 0.9.17 P3: имя агента для колонок agent ----------
+    def _agent_name(self) -> str:
+        """Имя агента для messages.agent / tool_events.agent.
+
+        Источник — РЕАЛЬНЫЙ контекст цикла: role_name (диспетчер, 0.9.14 п.5),
+        иначе cfg.role (agent|worker|coordinator|reviewer), иначе 'agent'.
+        """
+        rn = str(getattr(self, "role_name", "") or "").strip()
+        if rn:
+            return rn
+        rl = str(getattr(self.cfg, "role", "") or "").strip()
+        return rl or "agent"
+
     # ---------- события ----------
     def _emit(self, etype: str, **payload) -> None:
         if self.task_id is not None:
             payload.setdefault("task_id", self.task_id)
+        # 0.9.14 п.5: роль участника в каждом событии (кто это делает)
+        if getattr(self, "role_name", None):
+            payload.setdefault("role", self.role_name)
         self.events.put({"type": etype, **payload})
 
     def _check_stop(self) -> None:
@@ -345,15 +400,24 @@ class AgentLoop:
                 from . import skills as _skills
                 meta, err = _skills.load_skill(skill_name)
                 if meta and meta.get("prompt"):
+                    # 0.9.17 P6-бэк: тело навыка = промпт (meta['prompt']); путь к
+                    # КАТАЛОГУ навыка (meta['dir']) добавляется в промпт — агент
+                    # знает, где лежат файлы навыка. meta['path'] сохранён (UI).
+                    _sk_dir = str(meta.get("dir") or "").strip()
                     text = text + "\n\n# НАВЫК: " + meta["name"] + "\n" + meta["prompt"]
+                    if _sk_dir:
+                        text = text + ("\n\n# КАТАЛОГ НАВЫКА: " + _sk_dir +
+                                       " (файлы навыка: SKILL.md и другие)")
                     self._emit("system_prompt", id="skill:" + meta["name"],
-                               source=meta.get("path", ""))
+                               source=_sk_dir or meta.get("path", ""))
                 elif err:
                     self._emit("system_prompt", id="skill-error:" + skill_name,
                                source=str(err))
             except Exception:  # noqa: BLE001
                 pass
-        return text
+        # 0.9.17 P9(в): правило report_to_human добавляется к ЛЮБОМУ промту
+        # (YAML режим×роль тоже) — иначе оно терялось бы при загрузке YAML.
+        return text + _REPORT_PROMPT_BLOCK
 
     def _quality_review_enabled(self) -> bool:
         """Вторая модель проверки качества — только mid и только когда слот заполнен
@@ -492,7 +556,14 @@ class AgentLoop:
             return
 
         self._emit("tool_call_start", tool_call_id=tc_id, name=name, args=args)
-        event_id = self.store.append_tool_event(session_id, tc_id, name, args)
+        # 0.9.17 P3: токены LLM-вызова, породившего этот инструмент, + имя агента
+        _p3u = getattr(self, "_p3_usage", None) or {}
+        event_id = self.store.append_tool_event(
+            session_id, tc_id, name, args,
+            prompt_tokens=_p3u.get("prompt_tokens"),
+            completion_tokens=_p3u.get("completion_tokens"),
+            total_tokens=_p3u.get("total_tokens"),
+            agent=getattr(self, "_p3_agent", None))
 
         # ГЕЙТ подтверждения (v0.3.2): статический список + динамическая
         # write-политика инструментов (http_request не-GET, jira_create/transition/
@@ -566,6 +637,8 @@ class AgentLoop:
         # затирали друг друга в UI и поток агента зависал навсегда).
         ctx = {"cfg": self.cfg, "store": self.store, "api": self.api,
                "session_id": session_id, "step": step, "tool_call_id": tc_id,
+               # 0.9.17 P9: task_id — чтобы report_to_human писал human_request.task_id
+               "task_id": self.task_id,
                "confirm": (lambda tid, nm, a: self._wait_confirm(tid, nm, a))
                if needs_confirm else None,
                "already_confirmed": already_confirmed,
@@ -613,6 +686,42 @@ class AgentLoop:
                 self._finalized = json.loads(result)
             except Exception:  # noqa: BLE001
                 self._finalized = None
+
+    # ---------- 0.9.16 P9-FIX-4: дренч ответов человека ----------
+    def _drain_human_requests(self, session_id: str, messages: list) -> int:
+        """0.9.16 P9: ответы из human_request -> в контекст ПЕРЕД LLM-шагом.
+
+        P9 root cause: human_request был write-only (UI пишет, цикл не читает).
+        Здесь — доставляем недопущенные ответы (delivered_at IS NULL) по своей
+        задаче и ставим delivered_at. Best-effort: нет таблицы/задачи — 0.
+        Возвращает сколько ответов подмешано.
+        """
+        if self.task_id is None or self.store is None:
+            return 0
+        rows = []
+        try:
+            rows = self.store.query_all(
+                "SELECT id, human_response FROM human_request"
+                " WHERE task_id=? AND human_response IS NOT NULL"
+                " AND delivered_at IS NULL ORDER BY id", (str(self.task_id),)) or []
+        except Exception:  # noqa: BLE001
+            return 0
+        n = 0
+        for r in rows:
+            _ans = str(r.get("human_response") or "").strip()
+            if not _ans:
+                continue
+            messages.append({"role": "user", "content":
+                             "[ОТВЕТ ЧЕЛОВЕКА (human_request #" + str(r["id"]) + ")]\n" + _ans})
+            n += 1
+            try:
+                self.store.execute(
+                    "UPDATE human_request SET delivered_at=datetime('now') WHERE id=?",
+                    (r["id"],))
+            except Exception:  # noqa: BLE001
+                pass
+            self._emit("human_answer_delivered", request_id=r["id"], text=_ans[:200])
+        return n
 
     # ---------- основной цикл ----------
     def run(self, task: str, session_id: str) -> None:
@@ -756,14 +865,51 @@ class AgentLoop:
     def _run_inner(self, task: str, session_id: str) -> None:
         # v0.5.2 (s5): промт по режиму×роли (YAML), не один хардкод на все сборки.
         self._system_prompt_id = None
+        # 0.9.14 п.7: задача с пустым названием — агент сам его заполняет
+        # (первая строка prompt, без LLM-вызова). Обновляем task_queue на месте.
+        if self.task_id is not None and self.store is not None:
+            try:
+                from .store import now_iso as _now_iso_7
+                _qrow = self.store.query_one(
+                    "SELECT title FROM task_queue WHERE id=?", (str(self.task_id),))
+                if _qrow is not None and not str(_qrow["title"] or "").strip():
+                    _autot = str(task or "").strip().split("\n")[0][:60]
+                    if _autot:
+                        self.store.execute(
+                            "UPDATE task_queue SET title=?, updated_at=? WHERE id=?",
+                            (_autot, _now_iso_7(), str(self.task_id)))
+                        self._emit("task_renamed", title=_autot,
+                                   reason="автоген при старте (0.9.14 п.7)")
+            except Exception:  # noqa: BLE001
+                pass  # нет таблицы/поля — задача продолжает работу
         # поток переиспользуется: счётчик проверок обязан умирать вместе с задачей
         # (урок s6 с self._finalized: без сброса вторая задача «проверена» до старта)
         self._quality_passes = 0
         self._task_text = task
+        # 0.9.14 п.11 (HR 2ad4c479): каталоги инструментов агента — как у основных
+        # агентов: <workdir>/workspace/tools/<task_id>/ (одноразовые скрипты) и
+        # <workdir>/tools/ (проверенные, на переиспользование). idempotent.
+        try:
+            import os as _os11
+            for _wd in (getattr(self.cfg, "workdirs", None) or []):
+                _wd = str(_wd).strip()
+                if not _wd:
+                    continue
+                _tid = str(self.task_id) if self.task_id is not None else "no_task"
+                _os11.makedirs(_os11.path.join(_wd, "workspace", "tools", _tid),
+                               exist_ok=True)
+                _os11.makedirs(_os11.path.join(_wd, "tools"), exist_ok=True)
+        except Exception:  # noqa: BLE001
+            pass  # каталоги — сервис, их отсутствие не блокирует задачу
         messages = [{"role": "system", "content": self._system_prompt()}]
         messages += self.store.load_messages(session_id)
         messages.append({"role": "user", "content": task})
         self.store.append_message(session_id, "user", task, step=0)
+        # 0.9.14 п.2 (HR 2ad4c479): курсор дренча — id последнего user-сообщения,
+        # известного движку. Новые сообщения человека (Queue.inject, step=999)
+        # с id больше курсора подмешиваются в контекст на каждом шаге цикла.
+        self._last_msg_id = self.store.query_one(
+            "SELECT MAX(id) FROM messages WHERE session_id=?", (session_id,)) or 0
 
         # RAG-контекст (опционально)
         if self.cfg.rag_enabled:
@@ -782,13 +928,53 @@ class AgentLoop:
             except Exception:
                 pass  # RAG недоступен — не блокируем задачу
 
-        for step in range(1, self.cfg.max_steps + 1):
+        # 0.9.17 P5 (БАГ, критично): лимиты работали при limits_enabled=false.
+        # ROOT-CAUSE: range(1, self.cfg.max_steps + 1) — всегда 20 (дефолт
+        # AgentConfig.max_steps=20, config.py:46) даже когда лимиты выключены
+        # (LIVE: сессия f2623bb1, steps_used=20, stop_reason='max_steps').
+        # FIX: при выключенных лимитах действует только предохранитель
+        # _UNLIMITED_STEPS (не «лимит из настроек»). s4-бюджет и usage не тронуты.
+        eff_max_steps = (self.cfg.max_steps
+                         if getattr(self.cfg, "limits_enabled", False)
+                         else _UNLIMITED_STEPS)
+        for step in range(1, eff_max_steps + 1):
             self._check_stop()
-            self._emit("thinking", text=f"шаг {step}/{self.cfg.max_steps}: запрос к модели")
+            self._emit("thinking", text=f"шаг {step}/{eff_max_steps}: запрос к модели")
 
             # v0.4.4 (646a286d): бюджет контекста задачи. До этой правки ограничения
             # не было вообще: история росла линейно и на длинной задаче упиралась в
             # окно модели (400/413 от API вместо результата).
+            # 0.9.14 п.2 (HR 2ad4c479): дренч «дополнений от человека» (task_inject).
+            # Queue.inject пишет user-сообщения (step=999) в ту же сессию, пока
+            # задача работает; здесь они подмешиваются в контекст до запроса к
+            # модели. Идемпотентно по курсору self._last_msg_id; best-effort:
+            # сбой БД не роняет цикл задачи.
+            try:
+                _inj = self.store.query_all(
+                    "SELECT id, content FROM messages WHERE session_id=? "
+                    "AND id>? AND role='user' ORDER BY id",
+                    (session_id, int(getattr(self, "_last_msg_id", 0) or 0)))
+                for _im in _inj:
+                    _iid = int(_im["id"])
+                    _itxt = str(_im.get("content") or "").strip()
+                    if not _itxt:
+                        self._last_msg_id = _iid
+                        continue
+                    _wrapped = ("[ДОПОЛНЕНИЕ ОТ ЧЕЛОВЕКА (id=%d, получено во время работы) — "
+                                "учти его в дальнейших шагах]:\n%s") % (_iid, _itxt)
+                    messages.append({"role": "user", "content": _wrapped})
+                    self._last_msg_id = _iid
+                    self._emit("task_injected", msg_id=_iid, text=_itxt[:200])
+            except Exception:  # noqa: BLE001
+                pass
+
+            # 0.9.16 P9-FIX-4: ответы человека из human_request — ПЕРЕД LLM-шагом
+            # (root cause P9: human_request был write-only; цикл их не видел).
+            try:
+                self._drain_human_requests(session_id, messages)
+            except Exception:  # noqa: BLE001
+                pass
+
             self._fit_context(messages, step)
 
             # 0.9.7 (key_alfa, G4): порог рестарта longlive-цикла — ПОТРЕБИТЕЛЬ
@@ -814,6 +1000,16 @@ class AgentLoop:
             self.store.append_usage(session_id, step, self.cfg.model, u,
                                     resp["_latency_ms"])
             self._emit("usage", **self.usage_total.as_dict())
+            # 0.9.17 P3: токены ЭТОГО LLM-вызова + имя агента — в assistant-строку
+            # messages и в tool_events (таблица usage НЕ меняется). Значения кладём
+            # в self, чтобы _handle_tool_call записал их в tool_events этого шага.
+            _p3_prompt = int(u.get("prompt_tokens", 0) or 0)
+            _p3_completion = int(u.get("completion_tokens", 0) or 0)
+            _p3_total = int(u.get("total_tokens", 0) or 0)
+            self._p3_usage = {"prompt_tokens": _p3_prompt,
+                              "completion_tokens": _p3_completion,
+                              "total_tokens": _p3_total}
+            self._p3_agent = self._agent_name()
 
             # v0.5.0 S4 (199251a8): учёт бюджета задачи. Точка GAP-карты 2C —
             # usage шага уже в БД, счётчик сессии обновлён; проверка не
@@ -847,7 +1043,12 @@ class AgentLoop:
                                       reasoning=msg.get("reasoning_content"),
                                       tool_calls=msg.get("tool_calls"),
                                       model=self.cfg.model, finish_reason=finish,
-                                      step=step)
+                                      step=step,
+                                      # 0.9.17 P3: токены этого LLM-вызова + агент
+                                      prompt_tokens=_p3_prompt,
+                                      completion_tokens=_p3_completion,
+                                      total_tokens=_p3_total,
+                                      agent=self._p3_agent)
             messages.append(msg)
 
             if finish != "tool_calls" or not msg.get("tool_calls"):
@@ -901,7 +1102,7 @@ class AgentLoop:
                 return
 
         self.store.set_session_status(session_id, "done", stop_reason="max_steps",
-                                      steps_used=self.cfg.max_steps,
+                                      steps_used=eff_max_steps,
                                       duration_ms=int((time.monotonic() - self._t_start) * 1000))
         self._emit("done", final_text="[лимит шагов исчерпан]",
-                   steps=self.cfg.max_steps, usage_total=self.usage_total.as_dict())
+                   steps=eff_max_steps, usage_total=self.usage_total.as_dict())

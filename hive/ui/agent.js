@@ -6,7 +6,7 @@
   const api = () => window.pywebview.api;
 
   const st = { workdirs: [], dirty: false, settingsCfgPath: '', running: false, timer: null, t0: 0, toolRows: {},
-               confirms: {}, humans: {} };  // v0.3.4: confirms; v0.3.7: humans (hid -> {row, iv, deadline})
+               confirms: {}, humans: {}, tkAnsDrafts: {} };  // v0.3.4: confirms; v0.3.7: humans (hid -> {row, iv, deadline}); 0.9.19 FIX-1: tkAnsDrafts (черновики ответов)
 
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
@@ -28,13 +28,16 @@
         btn.classList.add("active");
         const name = btn.dataset.tab;
         // 0.9.1 (HR 2deffcc6): вкладок 5 — чат/настройки/задачи + БЕКЛОГ и АРХИВ отдельно
-        ["tab-chat", "tab-settings", "tab-tasks", "tab-backlog", "tab-archive"].forEach((id) => {
+        ["tab-chat", "tab-settings", "tab-tasks", "tab-backlog", "tab-archive", "tab-skills", "tab-mcp"].forEach((id) => {
           const p = $(id);
           if (p) p.classList.toggle("hidden", id !== "tab-" + name);
         });
         if (name === "settings") { loadSettingsView(); loadRagCard(); loadModeBlock(); }
+        if (name === "skills") { loadSkillsTab(); }   // 0.9.17 P6-UI: вкладка «Навыки»
+        if (name === "mcp") { loadMcpTab(); }   // 0.9.18 P-MCP: вкладка «MCP»
         if (name === "tasks" || name === "backlog" || name === "archive") {
           loadTasksView(); startTasksPolling();
+          loadTaskSkills();   // 0.9.17 P8: свежий список навыков
         }
       });
     });
@@ -49,7 +52,7 @@
     renderModelSelect();
     // 0.8.1 (R1): поля удалённой вкладки — только под if()
     if ($("agent-max-steps")) $("agent-max-steps").value = s.max_steps || 20;
-    if ($("agent-max-tokens")) $("agent-max-tokens").value = s.max_tokens || 4096;
+    if ($("agent-max-tokens")) $("agent-max-tokens").value = s.max_tokens || 500000;
     if ($("agent-max-context")) $("agent-max-context").value = s.max_context_tokens || 450000;
     $("agent-rag").checked = !!s.rag_enabled;
     $("agent-rag-topk").value = s.rag_top_k || 5;
@@ -67,12 +70,28 @@
     loadTools();
     loadPolicyPanel();
     refreshModels();
+    renderAppVersion();   // 0.9.18: метка версии из APP_VERSION (молча, если нет)
     if (!s.have_agent) {
       const h0 = $("agent-hint");
       if (h0) h0.textContent = "пакет hive_agent не найден: " + (s.import_error || "");
       const s0 = $("agent-start");
       if (s0) s0.disabled = true;
     }
+  }
+
+  // 0.9.18 (HTQ a2b42ef8): метка версии. Статик в index.html («v0.9.18») верен
+  // всегда; если бэкенд отдаёт app_version() — уточняем по APP_VERSION (один
+  // источник истины), при отсутствии метода/ошибке молча оставляем статик.
+  function renderAppVersion() {
+    const el = $("hive-ver");
+    if (!el) return;
+    const fn = api().app_version;
+    if (!fn) return;
+    try {
+      fn().then((r) => {
+        if (r && r.ok && r.version) el.textContent = "v" + r.version;
+      }).catch(() => { /* статик остаётся */ });
+    } catch (e) { /* статик остаётся */ }
   }
 
   function renderWorkdirs() {
@@ -326,7 +345,7 @@
       model: agentModelValue(),
       workdirs: st.workdirs.slice(),
       max_steps: ($("agent-max-steps") && parseInt($("agent-max-steps").value, 10)) || 20,
-      max_tokens: ($("agent-max-tokens") && parseInt($("agent-max-tokens").value, 10)) || 4096,
+      max_tokens: ($("agent-max-tokens") && parseInt($("agent-max-tokens").value, 10)) || 500000,
       // v0.4.4 (646a286d): бюджет контекста задачи (harvest-трим старых шагов)
       max_context_tokens: ($("agent-max-context") && parseInt($("agent-max-context").value, 10)) || 450000,
       rag_enabled: $("agent-rag") ? $("agent-rag").checked : true,
@@ -762,7 +781,7 @@
     }
     const cfg = {
       max_steps: parseInt($("agent-max-steps").value, 10) || 20,
-      max_tokens: parseInt($("agent-max-tokens").value, 10) || 4096,
+      max_tokens: parseInt($("agent-max-tokens").value, 10) || 500000,
       // v0.4.4 (646a286d): бюджет контекста задачи (harvest-трим старых шагов)
       max_context_tokens: parseInt($("agent-max-context").value, 10) || 450000,
       rag_enabled: $("agent-rag").checked,
@@ -811,7 +830,41 @@
      над v05_dev/kg_settings.py (черновик + атомарный save) и
      v05_dev/tools_pipeline.py (гейт человека по созданным инструментам).
      ===================================================================== */
-  const SETTINGS_INTEG_NAMES = ["jira", "confluence", "itcrm", "zabbix"];
+  // 0.9.18 P-INT (HTQ a2b42ef8): имена БОЛЬШЕ не зашиты — берём из view бэкэнда
+  // (settings_view().integrations = legacy-4 + произвольные из app_settings).
+  // LEGACY4 — только чтобы не предлагать «× Удалить» для них (alias-инструменты).
+  const SETTINGS_LEGACY_NAMES = ["jira", "confluence", "itcrm", "zabbix"];
+  let SETTINGS_INTEG_NAMES = SETTINGS_LEGACY_NAMES.slice();
+
+  // 0.9.18 P-CFG-DUMP (b): явная резервная копия config.json из app_settings.
+  function configBackup() {
+    const btn = $("set-backup");
+    if (btn) btn.disabled = true;
+    setSettingsStatus("готовлю резервную копию config.json…");
+    const fn = api().save_backup;
+    if (!fn) {
+      setSettingsStatus("save_backup: метод ещё не добавлен бэкендом (0.9.18 P-CFG-DUMP)", true);
+      if (btn) btn.disabled = false;
+      return;
+    }
+    fn().then((r) => {
+      if (btn) btn.disabled = false;
+      if (!r || !r.ok) { setSettingsStatus((r && r.error) || "не сохранено", true); return; }
+      setSettingsStatus("✓ резервная копия: " + (r.config_path || "") +
+        " (защищено секретов: " + (r.protected || 0) + ")");
+    }).catch((e) => {
+      if (btn) btn.disabled = false;
+      setSettingsStatus("save_backup: " + e, true);
+    });
+  }
+
+  function bindConfigBackup() {
+    if (window.__hiveCfgBackupBound) return;
+    const btn = $("set-backup");
+    if (!btn) return;
+    window.__hiveCfgBackupBound = true;
+    btn.addEventListener("click", () => configBackup());
+  }
 
   function setSettingsStatus(msg, isErr) {
     const el = $("set-status");
@@ -854,6 +907,11 @@
     // 0.8.1 (R6): селект «Модель (чат)» убран — модель чата выбирается на
     // первом экране (левая панель «Модели»)
     if ($("set-workdir")) $("set-workdir").value = (v.workdirs || [])[0] || "";
+    // 0.9.14 п.6: масштаб шрифта (слайдер «Интерфейс»)
+    // 0.9.16 P2: применить сохранённый font_scale СРАЗУ при отрисовке
+    const _fs = (v.ui && v.ui.font_scale != null) ? v.ui.font_scale : 1.0;
+    if ($("set-font-scale")) $("set-font-scale").value = _fs;
+    applyFontScale(_fs);
     if ($("set-sqlite")) $("set-sqlite").value = v.sqlite_path || "";
     if ($("set-subdb") && typeof v.sub_db_path !== "undefined") $("set-subdb").value = v.sub_db_path || "";
     const lim = v.limits || {};
@@ -876,6 +934,8 @@
     renderSettingsTools(v);
     renderToolsPending(v.agent_tools_pending || []);
     renderMcpServers(v.mcp_servers || []);   // 0.9.3 (47aa6c4c): экран расширений
+    bindConfigBackup();   // 0.9.18 P-CFG-DUMP (b): кнопка «Сохранить резервную копию»
+    renderPluginsStatus(v.plugins_status || {});   // 0.9.18 P-VIS: браузер/рабочий стол
     renderSkills(v.skills || [], v.skill_active || "");   // 0.9.3: навыки
     setSettingsStatus("");
   }
@@ -897,7 +957,11 @@
     const box = $("set-integrations");
     if (!box) return;
     box.innerHTML = "";
-    SETTINGS_INTEG_NAMES.forEach((name) => {
+    integ = integ || {};
+    // 0.9.18 P-INT: список = что вернул бэкэнд (legacy + произвольные).
+    const names = Object.keys(integ).length ? Object.keys(integ) : SETTINGS_LEGACY_NAMES.slice();
+    SETTINGS_INTEG_NAMES = names.slice();
+    names.forEach((name) => {
       const blk = integ[name] || {};
       const row = document.createElement("div");
       row.className = "set-integ-row";
@@ -914,7 +978,89 @@
       box.appendChild(row);
       row.querySelector(".set-integ-url").value = blk.url || "";
       row.querySelector(".set-integ-user").value = blk.user || "";
+      // 0.9.18 P-INT: удаление произвольной интеграции (legacy-4 — нельзя).
+      if (SETTINGS_LEGACY_NAMES.indexOf(name) < 0) {
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "btn-ghost";
+        del.textContent = "× Удалить";
+        del.title = "Удалить интеграцию из настроек (БД)";
+        del.addEventListener("click", () => integrationRemove(name));
+        row.appendChild(del);
+      }
     });
+    // 0.9.18 P-INT: добавление произвольной интеграции.
+    const addRow = document.createElement("div");
+    addRow.className = "set-integ-row";
+    addRow.innerHTML = '<h4>Новая интеграция</h4>' +
+      '<label>Имя <input id="set-integ-new" type="text" placeholder="a-z0-9_, 2..32 (например gitlab)"></label>' +
+      '<button id="set-integ-add" class="btn-secondary" type="button">＋ Добавить интеграцию</button>' +
+      ' <span id="set-integ-add-hint" class="hint"></span>';
+    box.appendChild(addRow);
+    const addBtn = $("set-integ-add");
+    if (addBtn) addBtn.addEventListener("click", () => {
+      const inp = $("set-integ-new");
+      const hint = $("set-integ-add-hint");
+      const nm = ((inp && inp.value) || "").trim().toLowerCase();
+      if (!/^[a-z0-9_]{2,32}$/.test(nm)) {
+        if (hint) { hint.textContent = "имя: только a-z0-9_ длиной 2..32"; }
+        return;
+      }
+      const fn = api().integration_add;
+      if (!fn) {
+        if (hint) { hint.textContent = "метод integration_add ещё не добавлен бэкендом (0.9.18 P-INT)"; }
+        return;
+      }
+      fn(nm).then((r) => {
+        if (!r || !r.ok) { if (hint) { hint.textContent = (r && r.error) || "не добавлено"; } return; }
+        if (inp) inp.value = "";
+        if (hint) hint.textContent = "✓ добавлена: " + nm + " — заполните URL/логин/пароль и «Сохранить»";
+        loadSettingsView();
+      }).catch((e) => { if (hint) { hint.textContent = "integration_add: " + e; } });
+    });
+  }
+
+  // 0.9.18 P-INT: удаление произвольной интеграции (подтверждение человека).
+  function integrationRemove(name) {
+    if (!window.confirm("Удалить интеграцию «" + name + "» из настроек?")) return;
+    const fn = api().integration_remove;
+    if (!fn) { setSettingsStatus("integration_remove: метод ещё не добавлен бэкендом (0.9.18 P-INT)", true); return; }
+    fn(name).then((r) => {
+      if (!r || !r.ok) { setSettingsStatus((r && r.error) || "не удалено", true); return; }
+      setSettingsStatus("✓ интеграция «" + name + "» удалена — нажмите «Сохранить»");
+      loadSettingsView();
+    }).catch((e) => setSettingsStatus("integration_remove: " + e, true));
+  }
+
+  // 0.9.18 P-VIS: видимость подключаемых библиотек (браузер/рабочий стол).
+  // Данные — settings_view().plugins_status (kg_settings.get_view, тихая неудача -> {}).
+  function renderPluginsStatus(ps) {
+    const box = $("set-plugins-status");
+    if (!box) return;
+    box.innerHTML = "";
+    if (!ps || (!ps.browser && !ps.desktop)) {
+      box.innerHTML = '<span class="hint">статус расширений недоступен (секция plugins_status пуста)</span>';
+      return;
+    }
+    const b = ps.browser || {};
+    const d = ps.desktop || {};
+    const row = document.createElement("div");
+    row.className = "set-integ-row";
+    row.innerHTML =
+      "<h4>Браузер <span class='hint'>" +
+      (b.cdp_running
+        ? ("подключён (CDP на 127.0.0.1:" + esc(String(b.attach_port || "")) + ")")
+        : "не запущен") +
+      (b.mode ? " · режим: " + esc(b.mode) : "") + "</span></h4>" +
+      "<div class='hint'>attach: " + (b.allow_attach ? "разрешён" : "запрещён") +
+      " · launch: " + (b.allow_launch ? "разрешён" : "запрещён") +
+      " · человек запускает браузер с --remote-debugging-port — агент подключится</div>" +
+      "<h4>Рабочий стол <span class='hint'>" +
+      (d.available ? "доступен" : "недоступен") +
+      (d.vision_model ? " · vision: " + esc(d.vision_model)
+                      : " · vision-модель не задана") +
+      "</span></h4>";
+    box.appendChild(row);
   }
 
   // 0.9.3 (47aa6c4c): экран расширений MCP — единый реестр (без отдельной вкладки).
@@ -971,7 +1117,9 @@
   // 0.9.3 (47aa6c4c, вариант B): навыки — выбор профиля компетенции.
   // Карантин (danger-сканер/битый YAML) виден красным, Choosing запрещён.
   function renderSkills(list, active) {
-    const box = $("set-skills");
+    // 0.9.17 P6-UI: навыки рисуются на ОТДЕЛЬНОЙ вкладке «Навыки» (#sk-list);
+    // #set-skills из настроек убран — инструменты / навыки / MCP не смешиваются.
+    const box = $("sk-list") || $("set-skills");
     if (!box) return;
     box.innerHTML = "";
     if (!list.length) {
@@ -981,9 +1129,11 @@
     const kind = (q) => q ? (q.indexOf("danger") >= 0 ? "⛔ карантин: " + esc(q) : "⚠ " + esc(q)) : "";
     list.forEach((sk) => {
       const row = document.createElement("div");
-      row.className = "set-integ-row";
       const locked = !!sk.quarantine;
       const isOn = !locked && (active === sk.name);
+      // 0.9.14 п.9: скиллы — не жёлтые (set-skill-row); активный = accent,
+      // заблокированный = приглушён (кнопка-замок видна, причина в title)
+      row.className = "set-skill-row" + (locked ? " locked" : "") + (isOn ? " active" : "");
       row.innerHTML =
         "<h4>" + esc(sk.name || "") +
         (isOn ? " ✓" : "") +
@@ -992,7 +1142,9 @@
         "<div class='hint'>" + esc(sk.description || "") +
         ((sk.levels && sk.levels.length) ? " · уровни: " + esc(sk.levels.join(", ")) : "") +
         ((sk.tools_allow && sk.tools_allow.length) ? " · инструменты: " + esc(sk.tools_allow.join(", ")) : "") +
-        "</div>";
+        "</div>" +
+        // 0.9.17 P6-UI: путь к каталогу навыка (skills/<name>/SKILL.md + references/, scripts/)
+        ((sk.dir || sk.path) ? "<div class='hint'>каталог: " + esc(sk.dir || sk.path) + "</div>" : "");
       if (!locked) {
         const b = document.createElement("button");
         b.className = "btn-secondary";
@@ -1000,13 +1152,286 @@
         b.addEventListener("click", async () => {
           try {
             const r = await api().agent_skill_set(isOn ? "" : sk.name);
-            if (r && r.ok) { loadSettingsView(); }
+            if (r && r.ok) { loadSettingsView(); loadSkillsTab(); }
             else { alert((r && r.message) || "не удалось"); }
           } catch (e) { alert("agent_skill_set: " + e); }
         });
         row.appendChild(b);
+        // 0.9.17 P6-UI: read-only просмотр SKILL.md + удаление каталога навыка
+        const rb = document.createElement("button");
+        rb.className = "btn-ghost";
+        rb.textContent = "SKILL.md";
+        rb.title = "read-only просмотр SKILL.md";
+        rb.addEventListener("click", () => skillRead(sk.name));
+        row.appendChild(rb);
+        const db = document.createElement("button");
+        db.className = "btn-ghost";
+        db.textContent = "Удалить";
+        db.title = "удалить каталог навыка";
+        db.addEventListener("click", () => skillDelete(sk.name));
+        row.appendChild(db);
+      } else {
+        // 0.9.14 п.9: заблокированный навык НЕ исчезает — кнопка-замок с причиной
+        const lb = document.createElement("button");
+        lb.className = "btn-ghost";
+        lb.disabled = true;
+        lb.textContent = "⛔ заблокирован";
+        lb.title = "причина: " + (sk.quarantine || "неизвестно");
+        row.appendChild(lb);
+        // 0.9.17 P6-UI: карантинный навык виден, SKILL.md можно посмотреть (read-only)
+        const rb2 = document.createElement("button");
+        rb2.className = "btn-ghost";
+        rb2.textContent = "SKILL.md";
+        rb2.title = "read-only просмотр SKILL.md";
+        rb2.addEventListener("click", () => skillRead(sk.name));
+        row.appendChild(rb2);
       }
       box.appendChild(row);
+    });
+  }
+
+  /* ---------------- 0.9.17 P6-UI: вкладка «Навыки (Skills)» ---------------- */
+  // Список — существующий bridge api().settings_view() -> view.skills (тот же,
+  // что рисовал раздел «Навыки» в настройках). Операции с каталогом навыка —
+  // ОПЦИОНАЛЬНЫЕ методы моста (key_dsf4, ЦИКЛ-4): skills_dir(), skill_read(name),
+  // skill_create_example(kind), skill_add_dir(), skill_delete(name), skills_dir_open().
+  // Метода нет -> подсказка человеку, вкладка продолжает работать.
+  function skillsHint(msg, bad) {
+    const el = $("sk-hint");
+    if (!el) return;
+    el.textContent = msg || "";
+    el.style.color = bad ? "#e05d5d" : "";
+  }
+
+  function skillsApi(name) {
+    try {
+      const a = api();
+      return (a && typeof a[name] === "function") ? a[name].bind(a) : null;
+    } catch (e) { return null; }
+  }
+
+  async function loadSkillsTab() {
+    let r;
+    try { r = await api().settings_view(); }
+    catch (e) { skillsHint("settings_view: " + e, true); return; }
+    if (!r || !r.ok) { skillsHint((r && r.error) || "нет ответа бэкенда", true); return; }
+    const v = r.view || {};
+    st.settingsView = v;
+    renderSkills(v.skills || [], v.skill_active || "");
+    const dirIn = $("sk-dir");
+    const fnDir = skillsApi("skills_dir");
+    if (fnDir) {
+      try {
+        const d = await fnDir();
+        if (d && d.ok && dirIn) dirIn.value = d.dir || d.path || "";
+      } catch (e) { /* путь не критичен */ }
+    } else if (dirIn && !dirIn.value) {
+      dirIn.placeholder = "(метод skills_dir появится в бэкенде 0.9.17 ЦИКЛ-4)";
+    }
+    skillsHint("");
+  }
+
+  async function skillRead(name) {
+    const fn = skillsApi("skill_read");
+    const view = $("sk-view");
+    const pth = $("sk-view-path");
+    if (!fn) { skillsHint("просмотр SKILL.md: метод skill_read ещё не добавлен бэкендом (ЦИКЛ-4)", true); return; }
+    let r;
+    try { r = await fn(name); } catch (e) { skillsHint("skill_read: " + e, true); return; }
+    if (!r || !r.ok) { skillsHint((r && r.error) || "не прочитано", true); return; }
+    if (pth) pth.textContent = r.path || "";
+    if (view) view.textContent = r.text || "(пусто)";
+    skillsHint("SKILL.md прочитан (read-only)");
+  }
+
+  async function skillCreateExample(kind) {
+    const fn = skillsApi("skill_create_example");
+    if (!fn) { skillsHint("создание примера: метод skill_create_example ещё не добавлен бэкендом (ЦИКЛ-4)", true); return; }
+    let r;
+    try { r = await fn(kind); } catch (e) { skillsHint("skill_create_example: " + e, true); return; }
+    if (!r || !r.ok) { skillsHint((r && r.error) || "не создан", true); return; }
+    skillsHint("✓ пример «" + kind + "» создан: " + (r.dir || r.name || ""));
+    loadSkillsTab();
+  }
+
+  async function skillAddDir() {
+    const fn = skillsApi("skill_add_dir");
+    if (!fn) { skillsHint("добавление каталога: метод skill_add_dir ещё не добавлен бэкендом (ЦИКЛ-4)", true); return; }
+    let r;
+    try { r = await fn(); } catch (e) { skillsHint("skill_add_dir: " + e, true); return; }
+    if (!r || !r.ok) { skillsHint((r && r.error) || "каталог не добавлен", true); return; }
+    skillsHint("✓ каталог навыка добавлен: " + (r.name || r.dir || ""));
+    loadSkillsTab();
+  }
+
+  async function skillDelete(name) {
+    const fn = skillsApi("skill_delete");
+    if (!fn) { skillsHint("удаление: метод skill_delete ещё не добавлен бэкендом (ЦИКЛ-4)", true); return; }
+    if (!window.confirm("Удалить каталог навыка «" + name + "»?")) return;
+    let r;
+    try { r = await fn(name); } catch (e) { skillsHint("skill_delete: " + e, true); return; }
+    if (!r || !r.ok) { skillsHint((r && r.error) || "не удалён", true); return; }
+    skillsHint("✓ навык «" + name + "» удалён");
+    loadSkillsTab();
+  }
+
+  // 0.9.18 P-SKILLS-DIR: инициализация каталога навыков человека.
+  function skillsInit() {
+    const hint = $("sk-init-hint");
+    const setHint = (t, isErr) => {
+      if (!hint) return;
+      hint.textContent = t || "";
+      hint.style.color = isErr ? "#f08080" : "";
+    };
+    const fn = skillsApi("skills_init");
+    if (!fn) { setHint("инициализация: метод skills_init ещё не добавлен бэкендом (0.9.18)", true); return; }
+    setHint("выберите каталог навыков в диалоге…");
+    fn(true).then((r) => {
+      if (!r || !r.ok) { setHint((r && r.error) || "не инициализировано", true); return; }
+      const d = $("sk-dir");
+      if (d) d.value = r.dir || "";
+      setHint("✓ каталог " + (r.dir || "") + (r.created && r.created.length
+        ? ("; созданы примеры: " + r.created.join(", ")) : "") + " — нажмите «Сохранить»");
+      loadSkillsTab();
+    }).catch((e) => setHint("skills_init: " + e, true));
+  }
+
+  function initSkillsTab() {
+    if (window.__hiveSkillsTabInit) return;
+    window.__hiveSkillsTabInit = true;
+    const on = (id, ev, fn) => { const el = $(id); if (el) el.addEventListener(ev, fn); };
+    on("sk-refresh", "click", () => loadSkillsTab());
+    on("sk-ex-security", "click", () => skillCreateExample("security"));
+    on("sk-ex-doc-writer", "click", () => skillCreateExample("doc_writer"));
+    on("sk-ex-postgres-expert", "click", () => skillCreateExample("postgres_expert"));
+    on("sk-add-dir", "click", () => skillAddDir());
+    on("sk-init", "click", () => skillsInit());   // 0.9.18 P-SKILLS-DIR
+    on("sk-dir-open", "click", async () => {
+      const fn = skillsApi("skills_dir_open");
+      if (!fn) { skillsHint("открытие каталога: метод skills_dir_open ещё не добавлен бэкендом (ЦИКЛ-4)", true); return; }
+      try { await fn(); } catch (e) { skillsHint("skills_dir_open: " + e, true); }
+    });
+    on("set-skills-goto", "click", () => {
+      const btn = document.querySelector('.tab[data-tab="skills"]');
+      if (btn) btn.click();
+    });
+  }
+
+  /* ---------------- 0.9.18 P-MCP: вкладка «MCP» ---------------- */
+  // Данные — settings_view().mcp_servers (тот же bridge, что рисовал раздел
+  // «MCP-серверы» в настройках). Операции — ОПЦИОНАЛЬНЫЕ методы моста:
+  // mcp_add(name, transport, command, url, args), mcp_remove(name),
+  // mcp_set_enabled(name, enabled), mcp_restart(name). Метода нет -> подсказка.
+  function mcpHint(msg, bad) {
+    const el = $("mcp-hint");
+    if (!el) return;
+    el.textContent = msg || "";
+    el.style.color = bad ? "#e05d5d" : "";
+  }
+
+  function mcpApi(name) {
+    try {
+      const a = api();
+      return (a && typeof a[name] === "function") ? a[name].bind(a) : null;
+    } catch (e) { return null; }
+  }
+
+  async function loadMcpTab() {
+    let r;
+    try { r = await api().settings_view(); }
+    catch (e) { mcpHint("settings_view: " + e, true); return; }
+    if (!r || !r.ok) { mcpHint((r && r.error) || "нет ответа бэкенда", true); return; }
+    const v = r.view || {};
+    st.settingsView = v;
+    renderMcpTab(v.mcp_servers || []);
+    mcpHint("");
+  }
+
+  function renderMcpTab(list) {
+    const box = $("mcp-list");
+    if (!box) return;
+    box.innerHTML = "";
+    if (!list.length) {
+      box.innerHTML = '<span class="hint">MCP-серверы не настроены — добавьте ниже (name, transport stdio|http, command/url, args)</span>';
+      return;
+    }
+    const stName = { disabled: "выключен", starting: "запуск…", initializing: "инициализация…",
+      ready: "готов", restarting: "перезапуск", stopping: "остановка", stopped: "остановлен",
+      failed: "ошибка" };
+    list.forEach((s) => {
+      const row = document.createElement("div");
+      row.className = "set-integ-row";
+      row.innerHTML =
+        "<h4>" + esc(s.name || "") + " <span class='hint'>" +
+        esc(stName[s.status] || s.status || "") +
+        (s.tools != null ? " · инструментов: " + s.tools : "") +
+        (s.hidden ? " (скрыто " + s.hidden + ")" : "") + "</span></h4>" +
+        "<div class='hint'>" + esc(s.command || "") +
+        (s.enabled ? "" : " · выключен") +
+        (s.last_error ? " · " + esc(s.last_error) : "") + "</div>";
+      const mk = (label, cls, fn) => {
+        const b = document.createElement("button");
+        b.className = cls; b.type = "button"; b.textContent = label;
+        b.addEventListener("click", () => fn(s));
+        row.appendChild(b);
+      };
+      mk(s.enabled ? "Выключить" : "Включить", "btn-secondary", async (srv) => {
+        const fn = mcpApi("mcp_set_enabled");
+        if (!fn) { mcpHint("mcp_set_enabled: метод моста не найден", true); return; }
+        try {
+          const r = await fn(srv.name, !srv.enabled);
+          if (r && r.ok) { loadMcpTab(); } else { mcpHint((r && r.error) || "не удалось", true); }
+        } catch (e) { mcpHint("mcp_set_enabled: " + e, true); }
+      });
+      mk("Перезапустить", "btn-secondary", async (srv) => {
+        const fn = mcpApi("mcp_restart");
+        if (!fn) { mcpHint("mcp_restart: метод моста не найден", true); return; }
+        try {
+          const r = await fn(srv.name);
+          if (r && r.ok) { loadMcpTab(); } else { mcpHint((r && r.error) || "не удалось", true); }
+        } catch (e) { mcpHint("mcp_restart: " + e, true); }
+      });
+      mk("✕ Удалить", "btn-ghost", async (srv) => {
+        if (!window.confirm("Удалить MCP-сервер «" + (srv.name || "") + "»?")) return;
+        const fn = mcpApi("mcp_remove");
+        if (!fn) { mcpHint("mcp_remove: метод моста ещё не добавлен бэкендом (0.9.18 P-MCP)", true); return; }
+        try {
+          const r = await fn(srv.name);
+          if (r && r.ok) { mcpHint("✓ сервер «" + srv.name + "» удалён"); loadMcpTab(); }
+          else { mcpHint((r && r.error) || "не удалён", true); }
+        } catch (e) { mcpHint("mcp_remove: " + e, true); }
+      });
+      box.appendChild(row);
+    });
+  }
+
+  async function mcpAddFromUI() {
+    const name = (($("mcp-name") || {}).value || "").trim();
+    const transport = (($("mcp-transport") || {}).value || "stdio").trim();
+    const command = (($("mcp-command") || {}).value || "").trim();
+    const url = (($("mcp-url") || {}).value || "").trim();
+    const argsRaw = (($("mcp-args") || {}).value || "").trim();
+    if (!name) { mcpHint("введите имя MCP-сервера", true); return; }
+    const fn = mcpApi("mcp_add");
+    if (!fn) { mcpHint("mcp_add: метод моста ещё не добавлен бэкендом (0.9.18 P-MCP)", true); return; }
+    const args = argsRaw ? argsRaw.split(/\s+/) : [];
+    let r;
+    try { r = await fn(name, transport, command, url, args); }
+    catch (e) { mcpHint("mcp_add: " + e, true); return; }
+    if (!r || !r.ok) { mcpHint((r && r.error) || "не добавлен", true); return; }
+    mcpHint("✓ сервер «" + name + "» сохранён (hot-reload ≤1.5 с)");
+    loadMcpTab();
+  }
+
+  function initMcpTab() {
+    if (window.__hiveMcpTabInit) return;
+    window.__hiveMcpTabInit = true;
+    const on = (id, ev, fn) => { const el = $(id); if (el) el.addEventListener(ev, fn); };
+    on("mcp-refresh", "click", () => loadMcpTab());
+    on("mcp-add", "click", () => mcpAddFromUI());
+    on("set-mcp-goto", "click", () => {
+      const btn = document.querySelector('.tab[data-tab="mcp"]');
+      if (btn) btn.click();
     });
   }
 
@@ -1107,6 +1532,9 @@
     const ct = (($("set-cycle-tokens") || {}).value || "").trim();
     if (ct) lim.cycle_restart_tokens = parseInt(ct, 10);
     if (Object.keys(lim).length) p.limits = lim;
+    // 0.9.14 п.6: масштаб шрифта — всегда отправляем (0.5-2.0, шаг 0.05)
+    const fs = parseFloat(($("set-font-scale") || {}).value);
+    if (!isNaN(fs)) p.ui = { font_scale: Math.min(2.0, Math.max(0.5, fs)) };
     // 0.8.1 (R3): секция modes (S7) удалена — payload больше не несёт modes
     // v0.5.3 (HTQ fc3aa491): логика работы агентов -> секция orchestration
     // 0.9.1: peer2peer — фикс (селектора больше нет); лимит parallel_tasks не отправляем (упразднён по SOW)
@@ -1187,6 +1615,25 @@
       setSettingsStatus(r.saved
         ? "✓ сохранено: " + (r.keys || []).join(", ")
         : r.reason || "без изменений");
+      // 0.9.14 п.1 (HR 2ad4c479): какие из сохранённых настроек потребуют перезапуска
+      const rr = (r && r.restart_required) || [];
+      const ban = $("set-restart-banner");
+      if (ban) {
+        if (rr.length) {
+          $("set-restart-text").textContent =
+            "⚠ Требуются перезапуск, чтобы вступить в силу: " + rr.join(", ") +
+            " (в остальном изменения уже активны)";
+          ban.classList.remove("hidden");
+          const btn = $("set-restart-btn");
+          if (btn) btn.onclick = async () => {
+            btn.disabled = true;
+            btn.textContent = "Перезапуск…";
+            try { await api().app_restart(); } catch (e) { /* процесс уходит */ }
+          };
+        } else {
+          ban.classList.add("hidden");
+        }
+      }
       loadSettingsView();
     } catch (e) { setSettingsStatus("✗ " + e, true); }
   }
@@ -1205,10 +1652,24 @@
     } catch (e) { setSettingsStatus("✗ " + e, true); }
   }
 
+  function applyFontScale(val) {
+    const v = Math.min(2.0, Math.max(0.5, parseFloat(val) || 1.0));
+    document.documentElement.style.setProperty("--fs", String(v));
+    // 0.9.16 P2: подпись масштаба держим актуальной
+    const _fsLab = $("set-font-scale-val");
+    if (_fsLab) _fsLab.textContent = v.toFixed(2) + "×";
+    if (st.settingsView) {
+      st.settingsView.ui = Object.assign({}, st.settingsView.ui, { font_scale: v });
+    }
+    return v;
+  }
+
   function initSettings() {
     if (window.__hiveSettingsInit) return;
     window.__hiveSettingsInit = true;
     const on = (id, ev, fn) => { const el = $(id); if (el) el.addEventListener(ev, fn); };
+    // 0.9.14 п.6: слайдер масштаба шрифта — live (без сохранения) + persist при «Сохранить»
+    on("set-font-scale", "input", function () { applyFontScale(this.value); });
     on("set-apply", "click", settingsApply);
     on("set-save", "click", settingsSave);
     on("set-repair", "click", settingsRepair);
@@ -1417,6 +1878,13 @@ async function loadTasksView(silent) {
     renderArchive(v.archive_stale || []);
   }
 
+  // 0.9.19 FIX-2 (P2): краткая строка вопроса для <summary> (1 строка, <=80 симв.).
+  function _tkOneLine(s, n) {
+    const t = String(s == null ? "" : s).replace(/\s+/g, " ").trim();
+    const lim = n || 80;
+    return t.length > lim ? t.slice(0, lim) + "…" : t;
+  }
+
   function renderTaskQuestions(items) {
     const box = $("tk-questions");
     if (!box) return;
@@ -1424,17 +1892,69 @@ async function loadTasksView(silent) {
       box.innerHTML = '<span class="hint">нет открытых вопросов</span>';
       return;
     }
+    // 0.9.19 FIX-1 (P1): поллинг task_view (2 с) перерисовывает блок вопросов
+    // целиком -> введённый, но не отправленный текст «Ваш ответ» исчезал.
+    // Снимаем черновики ДО box.innerHTML="" и возвращаем их после создания input.
+    st.tkAnsDrafts = st.tkAnsDrafts || {};
+    const _act = document.activeElement;
+    const _actIsAns = !!(_act && _act.classList && _act.classList.contains("tk-ans"));
+    const _actId = _actIsAns ? String(_act.dataset.qid == null ? "" : _act.dataset.qid) : "";
+    const _selStart = (_actIsAns && typeof _act.selectionStart === "number") ? _act.selectionStart : null;
+    const _selEnd = (_actIsAns && typeof _act.selectionEnd === "number") ? _act.selectionEnd : null;
+    box.querySelectorAll("input.tk-ans").forEach((iv) => {
+      const qid = String(iv.dataset.qid == null ? "" : iv.dataset.qid);
+      if (!qid) return;
+      const val = String(iv.value || "");
+      if (val) st.tkAnsDrafts[qid] = val; else delete st.tkAnsDrafts[qid];
+    });
     box.innerHTML = "";
+    // 0.9.19 FIX-2 (P2): счётчик «вопросов / новых» в заголовке блока.
+    const _newCnt = items.filter((x) => !((x.status === "answered") || x.answered_at ||
+      x.human_response || x.answer)).length;
+    const _hdr = document.createElement("div");
+    _hdr.className = "tk-q-counter hint";
+    _hdr.textContent = "вопросов: " + items.length + " · новых: " + _newCnt;
+    box.appendChild(_hdr);
     items.forEach((it) => {
       const row = document.createElement("div");
       row.className = "set-pending-row";
+      // 0.9.17 P9b: показываем ответ человека. Схема (schema_v2.sql:64-75):
+      // status='answered' + answered_at (значения 'replied' НЕТ), kind='info' —
+      // отчёт агента (маппинг 'report'->'info' делает бэкенд, report_tools.py).
+      const _kindLbl = { question: "вопрос", info: "отчёт",
+        confirm_close: "подтверждение закрытия", permission: "разрешение" };
+      const _ans = it.human_response || it.answer || "";
+      const _at = it.answered_at || "";
+      const _done = (it.status === "answered") || !!_at || !!_ans;
       row.innerHTML = "<strong>задача #" + esc(it.task_id == null ? "-" : it.task_id) +
-        "</strong><span class=\"pending-meta\">" + esc(it.kind || "question") +
+        "</strong><span class=\"pending-meta\">" + esc(_kindLbl[it.kind] || it.kind || "question") +
         " · " + esc(it.created_at || "") + "</span>" +
         '<div class="tk-q-text">' + esc(it.quest || "") + "</div>" +
-        '<input type="text" class="tk-ans" placeholder="Ваш ответ">' +
-        ' <button class="btn-primary tk-answer" type="button">Ответить</button>';
-      row.querySelector(".tk-answer").addEventListener("click", async () => {
+        (_done
+          ? '<div class="tk-q-answered"><span class="pending-meta">ответ человека' +
+            (_at ? " · " + esc(_at) : "") + "</span>" +
+            '<div class="tk-q-text">' + esc(_ans || "(пусто)") + "</div></div>"
+          : '<input type="text" class="tk-ans" data-qid="' + esc(it.id) +
+            '" placeholder="Ваш ответ">' +
+            ' <button class="btn-primary tk-answer" type="button">Ответить</button>');
+      // 0.9.19 FIX-1: вернуть черновик в поле + не сбрасывать фокус/каретку.
+      const _iv0 = row.querySelector(".tk-ans");
+      if (_iv0) {
+        const _qid0 = String(it.id == null ? "" : it.id);
+        if (st.tkAnsDrafts[_qid0]) _iv0.value = st.tkAnsDrafts[_qid0];
+        _iv0.addEventListener("input", () => {
+          const v = String(_iv0.value || "");
+          if (v) st.tkAnsDrafts[_qid0] = v; else delete st.tkAnsDrafts[_qid0];
+        });
+        if (_actId && _actId === _qid0) {
+          try {
+            _iv0.focus();
+            if (_selStart != null && _selEnd != null) _iv0.setSelectionRange(_selStart, _selEnd);
+          } catch (e) { /* фокус — best-effort, не ломаем рендер */ }
+        }
+      }
+      const _ansBtn = row.querySelector(".tk-answer");
+      if (_ansBtn) _ansBtn.addEventListener("click", async () => {
         const iv = row.querySelector(".tk-ans");
         const text = iv ? String(iv.value || "").trim() : "";
         if (!text) { tasksHint("введите ответ", true); return; }
@@ -1443,12 +1963,50 @@ async function loadTasksView(silent) {
         catch (e) { tasksHint("task_answer: " + e, true); return; }
         if (!r || !r.ok) { tasksHint((r && r.error) || "не отвечено", true); return; }
         tasksHint("ответ передан агенту");
+        delete st.tkAnsDrafts[String(it.id == null ? "" : it.id)];   // 0.9.19 FIX-1
         loadTasksView(true);
       });
-      box.appendChild(row);
+      // 0.9.19 FIX-2 (P2): каждый вопрос — <details class="tk-q"> (СВЁРНУТ по
+      // умолчанию). summary: #задачи + kind + время + 1 строка текста; внутри —
+      // полный текст + input ответа (черновик FIX-1) + кнопка «Ответить».
+      const _det = document.createElement("details");
+      _det.className = "tk-q";
+      _det.dataset.qid = String(it.id == null ? "" : it.id);
+      const _sum = document.createElement("summary");
+      _sum.innerHTML = "<strong>#" + esc(it.task_id == null ? "-" : it.task_id) + "</strong> " +
+        esc(_kindLbl[it.kind] || it.kind || "question") + " · " + esc(it.created_at || "") +
+        ' <span class="pending-meta">' + esc(_tkOneLine(it.quest || "")) + "</span>";
+      _det.appendChild(_sum);
+      _det.appendChild(row);
+      box.appendChild(_det);
     });
   }
 
+  // 0.9.14 п.5 (HR 2ad4c479): мини-бейджи ролей участников задачи.
+  // t.roles = [{agent, role}] из v_task_board (task_participants, schema_v3).
+  const ROLE_ICON = { coordinator: "👑", executor: "🛠", reviewer: "👁", observer: "👀", peer: "👤" };
+  const ROLE_LABEL = { coordinator: "координация", executor: "работает", reviewer: "ревью", observer: "наблюдает", peer: "участник" };
+  function rolesBadges(roles) {
+    let list = [];
+    try {
+      list = (typeof roles === "string" && roles)
+        ? (JSON.parse(roles) || [])
+        : (Array.isArray(roles) ? roles : []);
+    } catch (e) { list = []; }
+    if (!list.length) return "";
+    const seen = {};
+    const out = list.filter((r) => {
+      if (!r || !r.agent || seen[r.agent]) return false;
+      seen[r.agent] = true; return true;
+    }).map((r) => {
+      const role = ROLE_ICON[r.role] ? r.role : "peer";
+      return '<span class="tk-role tk-role-' + esc(role) +
+        '" title="' + esc(r.agent) + " — " + esc(ROLE_LABEL[role] || r.role) + '" data-role="' +
+        esc(role) + '" data-agent="' + esc(r.agent) + '" data-note="' +
+        esc(r.note || "") + '>' + ROLE_ICON[role] + " " + esc(r.agent) + "</span>";
+    }).join("");
+    return out ? ' <span class="tk-roles">' + out + "</span>" : "";
+  }
   function renderTaskBoard(rows) {
     const tb = $("tk-board");
     if (!tb) return;
@@ -1474,7 +2032,9 @@ async function loadTasksView(silent) {
            (String(t.result_tail).length > 80 ? "…" : "") + "</div>" : "") + "</td>" +
         "<td>" + esc(t.level) + "</td>" +
         '<td><span class="tk-badge tk-' + esc(t.status) + '">' +
-          esc(TASK_STATUS_LABEL[t.status] || t.status) + "</span></td>" +
+          esc(TASK_STATUS_LABEL[t.status] || t.status) + "</span>" +
+          /* 0.9.14 п.5 (HR 2ad4c479): кто работает/ревью/координация (task_participants) */
+          rolesBadges(t.roles) + "</td>" +
         "<td>" + esc(t.priority) + "</td>" +
         '<td title="токены: ' + esc(t.tokens_used || 0) + '">' +
         esc(t.steps_used || 0) + "</td>" +
@@ -1491,10 +2051,20 @@ async function loadTasksView(silent) {
         b.addEventListener("click", () => fn(t, b));
         act.appendChild(b);
       };
-      mk("история", "btn-ghost", (x) => showTaskHistory(x.id));
+      // 0.9.16 P3: две кнопки — базовая история / расширенная (tool-вызовы)
+      mk("история", "btn-ghost", (x) => showTaskHistory(x.id, "base"),
+         "базовая: сообщения user/assistant и отчёт");
+      mk("расшир.", "btn-ghost", (x) => showTaskHistory(x.id, "full"),
+         "расширенная: tool-вызовы и все действия");
       /* 0.9.12 A2 */ mk("текст", "btn-ghost", (x) => showTaskText(x),
                         "полный текст задачи и итог");
       mk("вопрос", "btn-ghost", (x, btn) => askTask(x, btn), "спросить человека (задача ждёт ответа)");
+      // 0.9.14 п.2 (HR 2ad4c479): «доп.» — вопрос/дополнение к ДЕЙСТВУЮЩЕЙ задаче
+      // (падает в сессию работающего агента, без создания новой задачи).
+      if (["in_progress", "waiting_human", "need_confirm_close"].indexOf(t.status) >= 0) {
+        mk("доп.", "btn-secondary", (x, btn) => injectTask(x, btn),
+           "дополнение к действующей задаче (попадёт в сессию работающего агента)");
+      }
       // 0.9.1 (HR 2deffcc6): пауза/возобновление задачи
       if (t.status === "paused") {
         mk("▶ Возобновить", "btn-secondary", (x2) => taskPauseToggle(x2, false), "вернуть задачу в работу");
@@ -1525,22 +2095,38 @@ async function loadTasksView(silent) {
       '<div class="tk-ev"><span class="tk-ev-kind">текст</span>' +
       '<span class="tk-ev-body">' + esc(String(t.prompt == null ? "(нет prompt в вьюхе)" : t.prompt)) +
       "</span></div>" +
-      '<div class="tk-ev"><span class="tk-ev-kind">итог</span>' +
-      '<span class="tk-ev-body">' + esc(String(t.result_tail == null ? "(пусто)" : t.result_tail)) +
-      "</span></div>";
+      '<div class="tk-ev"><span class="tk-ev-kind">сводка</span>' +
+      '<span class="tk-ev-body">' + esc(String(t.summary || t.result_tail || "(пусто)")) +
+      "</span></div>" +
+      // 0.9.16 P4: файл отчёта + раскрывающийся полный отчёт
+      (t.report_path
+        ? '<div class="tk-ev"><span class="tk-ev-kind">отчёт</span>' +
+          '<span class="tk-ev-body">файл: ' + esc(t.report_path) + "</span></div>" : "") +
+      '<details class="tk-report"><summary>Полный отчёт</summary><pre>' +
+      esc(String(t.report_md || t.result_tail || "(отчёт не сохранён)")) + "</pre></details>";
   }
 
-  async function showTaskHistory(id) {
+  async function showTaskHistory(id, mode) {
+    // 0.9.16 P3: mode = 'base' (user/assistant + отчёты) | 'full' (всё)
+    mode = mode || "base";
     const box = $("tk-history");
     if (!box) return;
     let r;
-    try { r = await api().task_history(id, 100); }
-    catch (e) { box.classList.remove("hidden"); box.textContent = "task_history: " + e; return; }
+    // 0.9.16 P3: переключение базовая/расширенная БЕЗ повторного запроса (cache)
+    if (st.taskHistory && st.taskHistory.id === id && st.taskHistory.r && st.taskHistory.r.ok) {
+      r = st.taskHistory.r;
+    } else {
+      try { r = await api().task_history(id, 100); }
+      catch (e) { box.classList.remove("hidden"); box.textContent = "task_history: " + e; return; }
+    }
     box.classList.remove("hidden");
     if (!r || !r.ok) { box.textContent = "ошибка: " + ((r && r.error) || "?"); return; }
     /* 0.9.12 A3 */ const msgs = r.messages || [];
     /* 0.9.12 A3 */ const tev = r.tool_events || [];
     const items = r.items || [];
+    // 0.9.16 P3: базовый фильтр — только user/assistant и события-отчёты
+    const _base = msgs.filter((m) => m.role === "user" || m.role === "assistant");
+    const _baseItems = items.filter((it) => ["report", "result", "task_result"].indexOf(it.kind) >= 0);
     if (!msgs.length && !tev.length && !items.length) { box.textContent = "событий нет"; return; }
     const _evHtml = items.map((it) => {
       let p = it.payload;
@@ -1550,7 +2136,8 @@ async function loadTasksView(silent) {
         '<span class="tk-ev-body">' + esc(p == null ? "" : String(p)) + "</span></div>";
     }).join("");
     // 0.9.12 A3: user/assistant сообщения — как в вкладке «Чат», а не JSON.
-    const _msgHtml = msgs.map((m) =>
+    // 0.9.16 P3: base — только user/assistant; full — все сообщения.
+    const _msgHtml = (mode === "full" ? msgs : _base).map((m) =>
       '<div class="tk-ev tk-msg-' + esc(m.role || "") + '">' +
         '<span class="tk-ev-kind">' + esc(m.role || "") + "</span>" +
         '<span class="tk-ev-ts">' + esc(m.created_at || "") + "</span>" +
@@ -1565,9 +2152,55 @@ async function loadTasksView(silent) {
         '<span class="tk-ev-body">' + esc(String(t.result == null ? "" : t.result)) +
         "</span></div>";
     }).join("");
-    box.innerHTML = "<h4>история задачи #" + esc(id) + "</h4>" +
-      ((_msgHtml || _toolHtml) ? '<div class="tk-feed">' + _msgHtml + _toolHtml + "</div>" : "") +
-      _evHtml;
+    // 0.9.16 P3: tool-карточки и события — только в режиме full; base: отчёты
+    const _toolHtmlFull = (mode === "full") ? _toolHtml : "";
+    const _evHtmlShow = (mode === "full") ? _evHtml :
+      _baseItems.map((it) => {
+        let p = it.payload;
+        if (p && typeof p === "object") p = JSON.stringify(p);
+        return '<div class="tk-ev"><span class="tk-ev-kind">' + esc(it.kind) + "</span>" +
+          '<span class="tk-ev-ts">' + esc(it.ts || "") + "</span>" +
+          '<span class="tk-ev-body">' + esc(p == null ? "" : String(p)) + "</span></div>";
+      }).join("");
+    // 0.9.14 п.3: кнопка «Свернуть» — история закрывается без перезагрузки вкладки
+    box.innerHTML =
+      '<span class="tk-hist-head"><b>история задачи #' + esc(id) + "</b></span>" +
+      // 0.9.16 P8: экспорт истории задачи в .md (бэкенд task_export + диалог)
+      '<button class="btn-ghost tk-hist-save" id="tk-hist-save-btn" type="button">💾 Сохранить задачу</button>' +
+      '<button class="btn-ghost tk-hist-close" id="tk-hist-close-btn" type="button">✕ Свернуть</button>' +
+      ((_msgHtml || _toolHtmlFull) ? '<div class="tk-feed">' + _msgHtml + _toolHtmlFull + "</div>" : "") +
+      _evHtmlShow;
+    // 0.9.16 P3: кэш для переключения без повторного запроса + вкладки active
+    st.taskHistory = { id: id, mode: mode, r: r };
+    document.querySelectorAll(".tk-hist-tab").forEach((tb) => {
+      tb.classList.toggle("active", tb.getAttribute("data-mode") === mode);
+    });
+    // 0.9.16 P3: привязка вкладок — ОДИН РАЗ (без утечки слушателей)
+    if (!window.__hiveHistTabsBound) {
+      window.__hiveHistTabsBound = true;
+      document.querySelectorAll(".tk-hist-tab").forEach((tb) => {
+        tb.addEventListener("click", () => {
+          if (st.taskHistory && st.taskHistory.id)
+            showTaskHistory(st.taskHistory.id, tb.getAttribute("data-mode"));
+        });
+      });
+    }
+    // 0.9.16 P8: обработчик «💾 Сохранить задачу»
+    const _sv = $("tk-hist-save-btn");
+    if (_sv) _sv.addEventListener("click", async function () {
+      _sv.disabled = true;
+      let r2;
+      try { r2 = await api().task_export(id, "md"); }
+      catch (e) { tasksHint("task_export: " + e, true); _sv.disabled = false; return; }
+      _sv.disabled = false;
+      if (!r2 || !r2.ok) { tasksHint("экспорт: " + ((r2 && r2.error) || "?"), true); return; }
+      tasksHint(r2.saved ? "задача сохранена: " + r2.saved : "отмена");
+    });
+    const _cl = $("tk-hist-close-btn");
+    if (_cl) _cl.addEventListener("click", function () {
+      box.classList.add("hidden");
+      box.innerHTML = "";
+    });
   }
 
   async function closeTask(t, ok) {
@@ -1588,6 +2221,22 @@ async function loadTasksView(silent) {
     catch (e) { tasksHint("task_ask: " + e, true); return; }
     if (!r || !r.ok) { tasksHint((r && r.error) || "не отправлено", true); return; }
     tasksHint("вопрос задан (request #" + r.request_id + ")");
+    loadTasksView(true);
+  }
+  // 0.9.14 п.2 (HR 2ad4c479): дополнение к действующей задаче.
+  async function injectTask(t, btn) {
+    const q = window.prompt("Дополнение к действующей задаче #" + t.id + " (агент учтёт его на следующем шаге):", "");
+    if (q == null || !String(q).trim()) return;
+    let r;
+    try { r = await api().task_inject(t.id, String(q).trim()); }
+    catch (e) { tasksHint("task_inject: " + e, true); return; }
+    if (!r || !r.ok) {
+      const why = (r && (r.reason === "no_session" || r.reason === "no_task"))
+        ? " (задача не запущена — сессии нет)" : "";
+      tasksHint("не отправлено: " + ((r && (r.error || r.reason)) || "?") + why, true);
+      return;
+    }
+    tasksHint("дополнение отправлено (msg #" + r.msg_id + ") — агент учтёт его на следующем шаге");
     loadTasksView(true);
   }
   /* ---------------- 0.6.1 (079a96cf R1-R3): РЕЖИМ РАБОТЫ ---------------- */
@@ -1667,7 +2316,7 @@ async function loadTasksView(silent) {
     }
     const py = val("agent-prompts-yaml");
     if (py) opts.prompts_yaml = py;
-    // 0.9.8 S5 (0b330c39): ручное имя агента (пусто = авто НАТО)
+    // 0.9.17 P4: ручное имя агента (пусто = по умолчанию alfa/bravo/charlie)
     const cn = (val("agent-custom-name") || "").trim();
     if (cn) opts.custom_names = { agent: cn };
     return opts;
@@ -1917,6 +2566,8 @@ async function loadTasksView(silent) {
       scheduled_at: taskVal("tk-sched"),
       max_cost_rub: taskVal("tk-cost"),
       max_minutes: taskVal("tk-min"),
+      // 0.9.17 P8: навык задачи (пусто = без навыка); бэкенд: task_queue.skill
+      skill: taskVal("task-skill"),
       level_opts: opts,
     };
     // 0.9.7 F3: локальный выбор воркеров в форме (tk-workers, 0..cap):
@@ -1945,6 +2596,10 @@ async function loadTasksView(silent) {
       p.level_opts.extra_team = Object.assign({}, (p.level_opts.extra_team || {}),
         { enabled: true, size: etSize, mode: "parallel" });
     }
+    // 0.9.19 FIX-5 (P5): явный флаг «разрешить доп. воркеров/рой» (по умолчанию
+    // СНЯТ). Имя поля ФИКСИРОВАНО: allow_extra — его читает диспетчер (стык FIX-5).
+    const aeEl = $("tk-allow-extra");
+    p.level_opts.allow_extra = !!(aeEl && aeEl.checked);
     return p;
   }
 
@@ -1966,7 +2621,8 @@ async function loadTasksView(silent) {
 
   async function taskAdd() {
     const p = collectTaskPayload();
-    if (!p.title || !p.prompt) { tasksHint("нужны название и текст задачи", true); return; }
+    // 0.9.14 п.7: название опционально (агент назовёт сам при старте)
+    if (!p.prompt) { tasksHint("нужен текст задачи", true); return; }
     tasksHint("постановка...");
     let r;
     try { r = await api().task_create(p); }
@@ -1979,11 +2635,40 @@ async function loadTasksView(silent) {
   }
 
 
+  /* 0.9.17 P8: список навыков для формы задачи.
+     Источник — СУЩЕСТВУЮЩИЙ bridge: api().settings_view() -> view.skills
+     (тот же, что рисует раздел «Навыки» в настройках, renderSkills).
+     Новых методов JsApi не вводим. Карантинные навыки (quarantine) в
+     селект не попадают — их выбор запрещён и в настройках. */
+  async function loadTaskSkills() {
+    const sel = $("task-skill");
+    if (!sel) return;
+    let r;
+    try { r = await api().settings_view(); } catch (e) { return; }
+    if (!r || !r.ok) return;
+    const list = (r.view || {}).skills || [];
+    const cur = sel.value || "";
+    sel.innerHTML = "";
+    const o0 = document.createElement("option");
+    o0.value = ""; o0.textContent = "без навыка";
+    sel.appendChild(o0);
+    list.forEach((sk) => {
+      if (!sk || !sk.name || sk.quarantine) return;
+      const o = document.createElement("option");
+      o.value = sk.name;
+      o.textContent = sk.name + (sk.description ? " — " + sk.description : "");
+      sel.appendChild(o);
+    });
+    if (cur) sel.value = cur;
+    if (sel.value !== cur) sel.value = "";
+  }
+  
   function initTasks() {
     if (window.__hiveTasksInit) return;
     window.__hiveTasksInit = true;
     const on = (id, ev, fn) => { const el = $(id); if (el) el.addEventListener(ev, fn); };
     on("tk-add", "click", taskAdd);
+    loadTaskSkills();   // 0.9.17 P8: наполнить селект «Навык» (settings_view.skills)
     const tkLvl = $("tk-level");
     if (tkLvl) tkLvl.addEventListener("change", tkWorkersApplyCeiling);
     tkWorkersApplyCeiling();   // начальная установка потолка
@@ -2022,6 +2707,18 @@ async function loadTasksView(silent) {
     try { initIntegrations(); } catch (e) { /* не роняем вкладку */ }
     try { initSettings(); } catch (e) { /* v0.5.0: не роняем вкладку */ }
     try { initTasks(); } catch (e) { /* v0.5.2: не роняем вкладку */ }
+    try { initSkillsTab(); } catch (e) { /* 0.9.17 P6-UI: не роняем вкладку */ }
+    try { initMcpTab(); } catch (e) { /* 0.9.18 P-MCP: не роняем вкладку */ }
+    // 0.9.16 P2: крупный шрифт СРАЗУ на старте (до захода в «Настройки»)
+    try {
+      if (st.settingsView && st.settingsView.ui && st.settingsView.ui.font_scale != null) {
+        applyFontScale(st.settingsView.ui.font_scale);
+      } else {
+        api().settings_view().then((r) => {
+          if (r && r.ok && r.ui && r.ui.font_scale != null) applyFontScale(r.ui.font_scale);
+        }).catch(() => {});
+      }
+    } catch (e) { /* не роняем старт */ }
     const cp = $("agent-copy-feed");
     if (cp) cp.addEventListener("click", copyFeed);
     const sf = $("agent-save-feed");

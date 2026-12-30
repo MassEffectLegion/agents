@@ -48,6 +48,23 @@ _MAX_ROWS_HARD = 2000
 _FORBIDDEN_SQL = ("attach", "detach", "load_extension", "readfile", "writefile",
                   "edit(", "eval(")
 
+# 0.9.15.1 (P0-3, ревью qwen4-max): control-plane separation — таблицы
+# sessions / tool_events / agent_audit агенту недоступны ни на чтение, ни на
+# запись (см. hive_agent/control_plane.py). Импорт fail-closed: если модуль
+# недоступен, sqlite-инструменты отказывают (см. _sql_guard).
+try:
+    from ..control_plane import (check_sql as _cp_check_sql,
+                                 is_control_plane_table as _cp_is_table)
+except Exception:  # noqa: BLE001
+    try:
+        from hive_agent.control_plane import (check_sql as _cp_check_sql,
+                                              is_control_plane_table as _cp_is_table)
+    except Exception:  # noqa: BLE001
+        _cp_check_sql = None
+
+        def _cp_is_table(name):
+            return False
+
 
 # ---------------------------------------------------------------- helpers -- #
 def _resolve(ctx, path):
@@ -121,6 +138,13 @@ def _sql_guard(sql: str):
             return None, "запрещено: %s" % word
     if ";" in s.rstrip(";"):
         return None, "один запрос за вызов (точка с запятой внутри запрещена)"
+    # 0.9.15.1 (P0-3): control-plane таблицы — запрет + fail-closed при неразборе.
+    if _cp_check_sql is None:
+        return None, ("control-plane guard unavailable: sqlite-инструменты "
+                      "заблокированы (fail-closed)")
+    _cp_ok, _cp_why = _cp_check_sql(s)
+    if not _cp_ok:
+        return None, _cp_why
     return s, None
 
 
@@ -171,11 +195,14 @@ def sqlite_list(ctx, args: dict | None = None) -> str:
                     st = p.stat()
                 except OSError:
                     continue
+                _reason = _sqlite_denied_reason(ctx, p)
                 out.append({"path": str(p), "size": st.st_size,
                             "mtime": int(st.st_mtime),
                             "wal": (p.parent / (f + "-wal")).exists(),
                             "readonly_ok": os.access(str(p), os.R_OK),
-                            "allowed": _sqlite_denied_reason(ctx, p) is None})
+                            "allowed": _reason is None,
+                            # 0.9.14 п.Б: причина denied/allowed — человек видит расхождение
+                            "reason": ("разрешено" if _reason is None else _reason)})
                 if len(out) >= int(args.get("limit", 200) or 200):
                     return ok(databases=out, files_scanned=scanned, truncated=True)
     return ok(databases=out, files_scanned=scanned, truncated=False,
@@ -207,6 +234,9 @@ def sqlite_schema(ctx, args: dict | None = None) -> str:
         tables = [r["name"] for r in con.execute(
             "SELECT name FROM sqlite_master WHERE type='table' "
             "AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+        # 0.9.15.1 (P0-3): control-plane таблицы агенту не показываем и не
+        # сэмплируем (иначе sqlite_schema = обходной канал чтения).
+        tables = [t for t in tables if not _cp_is_table(t)]
         if like:
             tables = [t for t in tables if like.lower() in t.lower()]
         out = []
@@ -460,6 +490,12 @@ def sqlite_import_csv(ctx, args: dict | None = None) -> str:
     if why:
         return err(why)
     table = str(args["table"])
+    # 0.9.15.1 (P0-3): запись в control-plane таблицу запрещена.
+    if _cp_check_sql is None:
+        return err("control-plane guard unavailable (fail-closed)")
+    _cp_ok, _cp_why = _cp_check_sql("INSERT INTO %s" % table)
+    if not _cp_ok:
+        return err(_cp_why)
     header, rows = _csv_read(cpath, args.get("delimiter"),
                              _clamp_rows(args.get("limit", 5000)))
     if not header:
@@ -529,6 +565,12 @@ def sqlite_export_csv(ctx, args: dict | None = None) -> str:
         sql = s
     else:
         sql = "SELECT * FROM %s" % _ident(str(table))
+        # 0.9.15.1 (P0-3): экспорт control-plane таблицы запрещён.
+        if _cp_check_sql is None:
+            return err("control-plane guard unavailable (fail-closed)")
+        _cp_ok, _cp_why = _cp_check_sql(sql)
+        if not _cp_ok:
+            return err(_cp_why)
     try:
         p = _resolve(ctx, args["path"])
     except Exception as e:  # noqa: BLE001

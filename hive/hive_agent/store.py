@@ -7,6 +7,7 @@ WAL, busy_timeout=5000, foreign_keys=ON. check_same_thread=False + lock,
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -27,9 +28,49 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _schema_candidates() -> list:
+    """0.9.16 P1-FIX-2: кандидаты пути к schema.sql (порядок = приоритет).
+
+    1) рядом с этим модулем (dev-дерево / распакованный бандл);
+    2) sys._MEIPASS/hive_agent (onefile-распаковка);
+    3) каталог exe/hive_agent (portable-копия рядом с exe);
+    4) каталог exe/_internal/hive_agent (PyInstaller onedir 6.x).
+    Раньше путь был ЖЁСТКО вычислен от __file__ → после hot-restart
+    (висячий _MEIPASS, P1) open() падал FileNotFoundError и Store не создавался.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    cands = [os.path.join(here, "schema.sql")]
+    meipass = getattr(sys, "_MEIPASS", "") or ""
+    if meipass:
+        cands.append(os.path.join(meipass, "hive_agent", "schema.sql"))
+    try:
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    except Exception:  # noqa: BLE001
+        exe_dir = ""
+    if exe_dir:
+        cands.append(os.path.join(exe_dir, "hive_agent", "schema.sql"))
+        cands.append(os.path.join(exe_dir, "_internal", "hive_agent", "schema.sql"))
+    # дедуп с сохранением порядка
+    out = []
+    for p in cands:
+        if p and p not in out:
+            out.append(p)
+    return out
+
+
 def _load_schema() -> str:
-    with open(_SCHEMA_PATH, "r", encoding="utf-8") as f:
-        return f.read()
+    """0.9.16 P1-FIX-2: читаем schema.sql из первого существующего кандидата."""
+    tried = []
+    for p in _schema_candidates():
+        tried.append(p)
+        try:
+            if os.path.isfile(p):
+                with open(p, "r", encoding="utf-8") as f:
+                    return f.read()
+        except OSError:
+            continue
+    raise FileNotFoundError(
+        "schema.sql не найден ни по одному из путей: %s" % "; ".join(tried))
 
 
 # ---------- bootstrap аддитивных схем v0.5.x (1f2e9eab, v0.5.2) ----------
@@ -239,6 +280,199 @@ def _bootstrap_v4(con: sqlite3.Connection, lock, db_path: str) -> dict:
     return info
 
 
+# ---------- 0.9.16 (P4 + R3): сводка/отчёт задачи + delivered_at ----------
+# R3 (senior): миграция — в ОЧЕРЕДНУЮ БД (там, где есть task_queue/human_request),
+# НЕ в hive.db (в hive.db очереди нет). Поэтому функция сама проверяет наличие
+# таблиц: на hive.db это no-op, на очереди — идемпотентный ADD COLUMN.
+# P4: summary (1-3 строки итога) + report_path (файл отчёта) + report_md (полный md).
+# P9-FIX-4: human_request.delivered_at — когда ответ доставлен в живой цикл.
+_P4_TASK_COLS = (("summary", "TEXT NOT NULL DEFAULT ''"),
+                 ("report_path", "TEXT NOT NULL DEFAULT ''"),
+                 ("report_md", "TEXT NOT NULL DEFAULT ''"))
+_P4_REQ_COLS = (("delivered_at", "TEXT"),)
+
+
+def _table_exists(con: sqlite3.Connection, name: str) -> bool:
+    try:
+        return con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+            (name,)).fetchone() is not None
+    except sqlite3.Error:
+        return False
+
+
+def _add_columns(con: sqlite3.Connection, table: str, cols) -> list:
+    """Идемпотентный ADD COLUMN по PRAGMA table_info. Возвращает добавленные."""
+    added = []
+    try:
+        have = {r[1] for r in con.execute("PRAGMA table_info(%s)" % table).fetchall()}
+    except sqlite3.Error:
+        return added
+    if not have:
+        return added
+    for cname, decl in cols:
+        if cname in have:
+            continue
+        try:
+            con.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, cname, decl))
+            added.append(cname)
+        except sqlite3.OperationalError:
+            pass  # добавил параллельный процесс/миграция
+    return added
+
+
+def _bootstrap_p4(con: sqlite3.Connection, lock, db_path: str) -> dict:
+    """0.9.16 P4/R3: аддитивная миграция очереди (summary/report_path/report_md,
+    human_request.delivered_at). Best-effort, идемпотентно, no-op на hive.db."""
+    info = {"applied": [], "skipped": False, "error": ""}
+    try:
+        with lock:
+            if _table_exists(con, "task_queue"):
+                info["applied"] += ["task_queue." + c for c in
+                                    _add_columns(con, "task_queue", _P4_TASK_COLS)]
+            if _table_exists(con, "tasks"):
+                info["applied"] += ["tasks." + c for c in
+                                    _add_columns(con, "tasks", _P4_TASK_COLS)]
+            if _table_exists(con, "human_request"):
+                info["applied"] += ["human_request." + c for c in
+                                    _add_columns(con, "human_request", _P4_REQ_COLS)]
+            if not info["applied"]:
+                info["skipped"] = True
+            else:
+                con.execute(
+                    "INSERT INTO schema_meta(key,value) VALUES('schema_p4_version','1') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+            con.commit()
+    except Exception as e:  # noqa: BLE001
+        info["error"] = "%s: %s" % (type(e).__name__, e)
+        try:
+            con.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+    return info
+
+
+# ---------- 0.9.17 P3: токены + имя агента в messages/tool_events ----------
+# ТЗ 0.9.17 P3: таблица usage НЕ меняется (прямой запрет). Токены LLM-вызова
+# пишутся в САМУ строку messages (assistant) и в tool_events (токены того
+# вызова, который породил инструмент) + имя агента. Миграция аддитивная и
+# идемпотентная (паттерн _bootstrap_p4 / _add_columns).
+_P3_MSG_COLS = (("prompt_tokens", "INTEGER"),
+                ("completion_tokens", "INTEGER"),
+                ("total_tokens", "INTEGER"),
+                ("agent", "TEXT"))
+_P3_TOOL_COLS = (("prompt_tokens", "INTEGER"),
+                 ("completion_tokens", "INTEGER"),
+                 ("total_tokens", "INTEGER"),
+                 ("agent", "TEXT"))
+
+
+def _bootstrap_p3(con: sqlite3.Connection, lock, db_path: str) -> dict:
+    """0.9.17 P3: +4 колонки в messages и +4 в tool_events (идемпотентно).
+
+    Повторный прогон = no-op (schema_meta-флаг schema_p3_version='1').
+    """
+    info = {"applied": [], "skipped": False, "error": ""}
+    try:
+        with lock:
+            if _table_exists(con, "messages"):
+                info["applied"] += ["messages." + c for c in
+                                    _add_columns(con, "messages", _P3_MSG_COLS)]
+            if _table_exists(con, "tool_events"):
+                info["applied"] += ["tool_events." + c for c in
+                                    _add_columns(con, "tool_events", _P3_TOOL_COLS)]
+            if not info["applied"]:
+                info["skipped"] = True
+            else:
+                con.execute(
+                    "INSERT INTO schema_meta(key,value) VALUES('schema_p3_version','1') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+            con.commit()
+    except Exception as e:  # noqa: BLE001
+        info["error"] = "%s: %s" % (type(e).__name__, e)
+        try:
+            con.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+    return info
+
+
+# ---------- 0.9.15.1 (P0-3): agent_audit — append-only аудит control-plane ----------
+# Пишет ТОЛЬКО клиент (Store.append_audit). Агенту таблица запрещена denylist-ом
+# в hive_agent/control_plane.py (sqlite_query/sqlite_execute/sqlite_import_csv/
+# sqlite_export_csv/sqlite_schema). Цепочка целостности: hash = sha256(prev_hash + row).
+_AUDIT_DDL = """
+CREATE TABLE IF NOT EXISTS agent_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    task_id TEXT,
+    session_id TEXT,
+    tool TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT,
+    hash TEXT NOT NULL,
+    prev_hash TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_agent_audit_ts ON agent_audit (ts);
+CREATE INDEX IF NOT EXISTS idx_agent_audit_task ON agent_audit (task_id);
+"""
+
+
+# ---------- 0.9.17 P8-бэк: навык при задаче (task_queue.skill) ----------
+# ТЗ 0.9.17 P8-бэк: колонка добавляется ИДЕМПОТЕНТНО через _add_columns
+# (НЕ правкой CREATE TABLE в schema_v2.sql: старые БД не пересоздаются).
+# На hive.db (очереди нет) — no-op, как _bootstrap_p4.
+_P8_TASK_COLS = (("skill", "TEXT"),)
+
+
+def _bootstrap_p8skill(con: sqlite3.Connection, lock, db_path: str) -> dict:
+    """0.9.17 P8-бэк: task_queue.skill (навык задачи). Идемпотентно, no-op на hive.db."""
+    info = {"applied": [], "skipped": False, "error": ""}
+    try:
+        with lock:
+            if _table_exists(con, "task_queue"):
+                info["applied"] += ["task_queue." + c for c in
+                                    _add_columns(con, "task_queue", _P8_TASK_COLS)]
+            if not info["applied"]:
+                info["skipped"] = True
+            else:
+                con.execute(
+                    "INSERT INTO schema_meta(key,value) VALUES('schema_p8_version','1') "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+            con.commit()
+    except Exception as e:  # noqa: BLE001
+        info["error"] = "%s: %s" % (type(e).__name__, e)
+        try:
+            con.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+    return info
+
+
+def _bootstrap_audit(con: sqlite3.Connection, lock, db_path: str) -> dict:
+    """Идемпотентно создать agent_audit (старый hive.db без таблицы — ок).
+
+    Best-effort: ошибка DDL НЕ валит клиент (аудит тогда недоступен, и это
+    видно в Store.schema_bootstrap_audit).
+    """
+    info = {"applied": False, "skipped": False, "error": ""}
+    try:
+        with lock:
+            con.executescript(_AUDIT_DDL)
+            con.execute(
+                "INSERT INTO schema_meta(key,value) VALUES('schema_audit_version','1') "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+            con.commit()
+        info["applied"] = True
+    except Exception as e:  # noqa: BLE001
+        info["error"] = "%s: %s" % (type(e).__name__, e)
+        try:
+            con.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+    return info
+
+
 # 0.9.0 (70278415 P1, GO HR 71aa00f8): sqlite SPLIT — основные агенты и суб-агенты
 # пишут в РАЗНЫЕ файлы БД (устранение гонки write-lock «database is locked»).
 # Суб-БД по умолчанию = <main>_sub.db рядом с основной; переопределяется config
@@ -405,6 +639,18 @@ class Store:
         self.schema_bootstrap = _bootstrap_v2(self.conn, self._lock, self.db_path)
         # 0.8.4 (70278415 R2): вьюха доски v4 — см. _bootstrap_v4.
         self.schema_bootstrap_v4 = _bootstrap_v4(self.conn, self._lock, self.db_path)
+        # 0.9.16 (P4 + R3): summary/report_path/report_md + human_request.delivered_at
+        # (только в очереди; на hive.db — no-op).
+        self.schema_bootstrap_p4 = _bootstrap_p4(self.conn, self._lock, self.db_path)
+        # 0.9.17 P3: токены+agent в messages/tool_events (идемпотентно, no-op на hive.db).
+        self.schema_bootstrap_p3 = _bootstrap_p3(self.conn, self._lock, self.db_path)
+        # 0.9.15.1 (P0-3): append-only аудит control-plane (agent_audit) —
+        # идемпотентная миграция при открытии, в т.ч. на старом hive.db.
+        self.schema_bootstrap_audit = _bootstrap_audit(self.conn, self._lock,
+                                                       self.db_path)
+        # 0.9.17 P8-бэк: task_queue.skill (идемпотентно, no-op на hive.db).
+        self.schema_bootstrap_p8skill = _bootstrap_p8skill(self.conn, self._lock,
+                                                           self.db_path)
 
     # -- низкоуровневые -----------------------------------------------------
     def query_one(self, sql, params=()):
@@ -418,6 +664,7 @@ class Store:
             cur = self.conn.execute(sql, params)
             return [dict(r) for r in cur.fetchall()]
 
+
     def execute(self, sql, params=()):
         with self._lock:
             cur = self.conn.execute(sql, params)
@@ -430,6 +677,51 @@ class Store:
                 self.conn.close()
             except Exception:
                 pass
+
+    # -- agent_audit (0.9.15.1, P0-3) --------------------------------------
+    def append_audit(self, tool, action, detail="", task_id=None,
+                     session_id=None) -> int:
+        """Дописать строку в append-only аудит control-plane.
+
+        Пишет ТОЛЬКО клиент: агенту таблица agent_audit запрещена denylist-ом
+        (hive_agent/control_plane.py). Цепочка: hash = sha256(prev_hash + row).
+        """
+        with self._lock:
+            prev = ""
+            try:
+                row = self.conn.execute(
+                    "SELECT hash FROM agent_audit ORDER BY id DESC LIMIT 1").fetchone()
+                prev = (row[0] if row and row[0] else "")
+            except sqlite3.Error:
+                prev = ""
+            ts = now_iso()
+            payload = "|".join([str(prev), str(ts), str(task_id or ""),
+                                str(session_id or ""), str(tool or ""),
+                                str(action or ""), str(detail or "")])
+            h = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+            cur = self.conn.execute(
+                "INSERT INTO agent_audit (ts, task_id, session_id, tool, action, "
+                "detail, hash, prev_hash) VALUES (?,?,?,?,?,?,?,?)",
+                (ts, task_id, session_id, tool, action, detail, h, prev))
+            self.conn.commit()
+            return cur.lastrowid
+
+    def verify_audit_chain(self) -> dict:
+        """Проверить целостность цепочки agent_audit (самодиагностика/тесты)."""
+        rows = self.query_all(
+            "SELECT id, ts, task_id, session_id, tool, action, detail, hash, "
+            "prev_hash FROM agent_audit ORDER BY id")
+        prev = ""
+        bad = []
+        for r in rows:
+            payload = "|".join([str(prev), str(r["ts"]), str(r["task_id"] or ""),
+                                str(r["session_id"] or ""), str(r["tool"] or ""),
+                                str(r["action"] or ""), str(r["detail"] or "")])
+            h = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+            if h != r["hash"] or (r["prev_hash"] or "") != prev:
+                bad.append(r["id"])
+            prev = r["hash"]
+        return {"rows": len(rows), "broken": bad, "ok": not bad}
 
     # -- sessions -----------------------------------------------------------
     def create_session(self, model, task="", title=None, workdirs=None,
@@ -473,15 +765,27 @@ class Store:
     # -- messages -----------------------------------------------------------
     def append_message(self, session_id, role, content=None, reasoning=None,
                        tool_calls=None, tool_call_id=None, name=None,
-                       model=None, finish_reason=None, step=0) -> int:
+                       model=None, finish_reason=None, step=0,
+                       prompt_tokens=None, completion_tokens=None,
+                       total_tokens=None, agent=None) -> int:
+        # 0.9.17 P3: токены LLM-вызова + имя агента (kwargs с дефолтами —
+        # старые вызовы не ломаются).
         tc = tool_calls if isinstance(tool_calls, str) else json.dumps(tool_calls or [], ensure_ascii=False)
-        cur = self.execute(
-            "INSERT INTO messages (session_id, step, role, content, reasoning, tool_calls, "
-            "tool_call_id, name, model, finish_reason, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (session_id, int(step), role, content, reasoning, tc,
-             tool_call_id, name, model, finish_reason, now_iso()),
-        )
+        _vals = (session_id, int(step), role, content, reasoning, tc,
+                 tool_call_id, name, model, finish_reason, now_iso(),
+                 prompt_tokens, completion_tokens, total_tokens, agent)
+        try:
+            cur = self.execute(
+                "INSERT INTO messages (session_id, step, role, content, reasoning, "
+                "tool_calls, tool_call_id, name, model, finish_reason, created_at, "
+                "prompt_tokens, completion_tokens, total_tokens, agent) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", _vals)
+        except sqlite3.OperationalError:
+            # 0.9.17 P3: старая БД без колонок — прежний INSERT (11 полей).
+            cur = self.execute(
+                "INSERT INTO messages (session_id, step, role, content, reasoning, "
+                "tool_calls, tool_call_id, name, model, finish_reason, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)", _vals[:11])
         return cur.lastrowid
 
     def load_messages(self, session_id):
@@ -507,19 +811,31 @@ class Store:
     # -- tool_events --------------------------------------------------------
     def append_tool_event(self, session_id, tool_call_id, name, args,
                           ok=None, result=None, latency_ms=None,
-                          confirmed_by_user=None, message_id=None) -> int:
+                          confirmed_by_user=None, message_id=None,
+                          prompt_tokens=None, completion_tokens=None,
+                          total_tokens=None, agent=None) -> int:
+        # 0.9.17 P3: новые аргументы ТОЛЬКО с дефолтами — старые вызовы
+        # (10 позиционных) работают как раньше (обратная совместимость).
         a = args if isinstance(args, str) else json.dumps(args or {}, ensure_ascii=False)
         if result is not None and not isinstance(result, str):
             result = json.dumps(result, ensure_ascii=False, default=str)
         if result is not None and len(result) > 20000:
             result = result[:20000] + "…[truncated]"
-        cur = self.execute(
-            "INSERT INTO tool_events (session_id, message_id, tool_call_id, name, args, "
-            "ok, result, latency_ms, confirmed_by_user, ts) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (session_id, message_id, tool_call_id, name, a,
-             ok, result, latency_ms, confirmed_by_user, now_iso()),
-        )
+        _vals = (session_id, message_id, tool_call_id, name, a,
+                 ok, result, latency_ms, confirmed_by_user, now_iso(),
+                 prompt_tokens, completion_tokens, total_tokens, agent)
+        try:
+            cur = self.execute(
+                "INSERT INTO tool_events (session_id, message_id, tool_call_id, name, "
+                "args, ok, result, latency_ms, confirmed_by_user, ts, prompt_tokens, "
+                "completion_tokens, total_tokens, agent) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", _vals)
+        except sqlite3.OperationalError:
+            # 0.9.17 P3: старая БД без колонок (миграция не прошла) — прежний INSERT.
+            cur = self.execute(
+                "INSERT INTO tool_events (session_id, message_id, tool_call_id, name, "
+                "args, ok, result, latency_ms, confirmed_by_user, ts) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)", _vals[:10])
         return cur.lastrowid
 
     def finish_tool_event(self, event_id, ok, result, latency_ms):

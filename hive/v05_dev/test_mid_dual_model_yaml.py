@@ -142,7 +142,7 @@ def main():
     wd = os.path.join(tmp, "work"); os.makedirs(wd)
     cfgp = os.path.join(tmp, "config.json")
     MODELS = ["qwen3.8-27b-df", "kimi-k2", "deepseek-v3", "llama-3.3-70b"]
-    json.dump({"api_url": "https://api.example.com/v1", "token": "sk-x",
+    json.dump({"api_url": "https://api.aihive.dfcloud.ru/v1", "token": "sk-x",
                "chat_model": "qwen3.8-27b-df", "agent": {"workdirs": [wd]}},
               io.open(cfgp, "w", encoding="utf-8"), ensure_ascii=False)
     svc = S.SettingsService(cfgp, workdirs_root=wd, available_models=MODELS,

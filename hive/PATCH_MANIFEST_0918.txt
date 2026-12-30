@@ -1,0 +1,27 @@
+# HIVE 0.9.18 — PATCH MANIFEST (30.12.2026)
+# Owner: alfa (senior, координатор-1), apply-скрипты: swarm3 DataFort (HTQ 0918_HIVE_APPLY_SCRIPTS),
+#   координатор key_qwen27b, исполнители key_qwen27b + key_dsf4 (cross-модель).
+# База: 0.9.17 (PATCH_MANIFEST_0917.txt, GitLab v017=c556c766). Рабочее дерево: 5ed01204_0918_tree.
+# GO человека (HR 0a617052, 29.12 ~23:44 МСК): «давай создание дампа при ручном выборе +
+#   жду версию 0.9.18. Все настройки в БД, config.json = чисто бекап, создаваемый руками
+#   человека в интерфейсе + убрать кнопку "применить (черновик)" + лимит max_tokens = 1 000 000».
+# Пункты: P-INT (интеграции в БД), P-VIS (browser/desktop в UI), P-MCP (вкладка MCP),
+#   P-SKILLS-DIR (каталог навыков в БД + инициализация), P-CFG-DUMP (b) (дамп при ручном
+#   выборе), VER (0.9.18 + app_version JsApi) + лимит max_tokens 256..200000 -> 256..1000000
+#   (SettingsError «вне диапазона» = баг-имена, исправлено).
+# GATES (senior alfa, live): G1 compileall 148 py 0 FAIL; G2 js_gate (esprima) PASS;
+#   G3 маркеры; G4 diff vs 0917 = 12 файлов +1001/-26 (авторитетный пересчёт rest#31).
+# ТЕСТЫ: selftest собранного console-exe 17/17 (live API: models N=14, chat, vision, gen PNG
+#   4.2MB, negative 401); test_0918_secrets.py PASS (0 утечек: БД DPAPI, config.json
+#   protected-зеркало, запрос дошёл Basic, схема tools.json без секрета-полей);
+#   tools.json в сборке: 59 схем (integration_call добавлен).
+# P0-БАГ найден senior-ревью (rest#30) и исправлен: _integ_section(ctx,name) делал
+#   getattr(ctx,'integrations'), хотя ctx = dict{'cfg':cfg} -> интеграции из БД не
+#   находились; фикс в hive_agent/tools/http_api_tools.py, live-repro подтвердил.
+# BINARY-PROOF: функциональный (selftest 17/17 + --version=0.9.18 + tools.json 59 схем) —
+#   PYZ в PyInstaller 6.22 сжимает zlib'ом, маркерный zlib-скан 8/48 (методологическое
+#   ограничение TOC-парсера, не деградация: исполняемый код проверен прогоном).
+# apply-скрипты (fail-closed, все якоря сверяются ДО записи): v05_dev/apply_0918_*.py +
+#   test_0918_secrets.py + README_0918_apply.md (8 файлов, канон — см. README).
+# Сборка: build.bat, 3 гейта (compileall -> js_gate -> PyInstaller x2). exe: windowed
+#   (hive_client.exe — логов НЕ создаёт) + console (hive_client_console.exe — DEBUG-логи).

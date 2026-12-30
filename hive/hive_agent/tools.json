@@ -2,6 +2,46 @@
   {
     "type": "function",
     "function": {
+      "name": "integration_call",
+      "description": "0.9.18: вызвать API ЛЮБОЙ интеграции, настроенной человеком (gitlab, почта, внутренний REST — что угодно). Адрес и доступ берутся из настроек по имени: ПАРОЛЬ/ТОКЕН ПЕРЕДАВАТЬ НЕЛЬЗЯ и не нужно — их подставляет система. args: name, method, path, params, body.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "имя интеграции как в настройках (a-z0-9_, 2..32), например gitlab"
+          },
+          "method": {
+            "type": "string",
+            "description": "HTTP-метод (GET по умолчанию); не-GET спрашивает подтверждение человека"
+          },
+          "path": {
+            "type": "string",
+            "description": "относительный путь API, например /api/v4/projects (base_url брать из настроек НЕ нужно)"
+          },
+          "params": {
+            "type": "object",
+            "description": "query-параметры"
+          },
+          "body": {
+            "type": "object",
+            "description": "тело JSON-запроса (для POST/PUT/PATCH)"
+          },
+          "timeout": {
+            "type": "integer",
+            "description": "таймаут запроса, сек (опц.)"
+          }
+        },
+        "required": [
+          "name",
+          "path"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
       "name": "read_local_file_chunked",
       "description": "Прочитать локальный текстовый файл ЧАНКАМИ (лимит 8000 символов). Для продолжения использовать next_line/next_char из ответа. Только внутри workdirs. Бинарные файлы — отказ.",
       "parameters": {
@@ -1967,6 +2007,41 @@
       },
       "required": [
         "summary"
+      ]
+    }
+  }
+},
+{
+  "type": "function",
+  "function": {
+    "name": "report_to_human",
+    "description": "0.9.17 P9: сообщить человеку итог задачи (kind='report') или задать вопрос и дождаться ответа (kind='question'). Пишет в human_request — панель «Вопросы» в UI. По завершении задачи ВЫЗЫВАЙ ВСЕГДА с итогом.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "текст отчёта (итог: что сделано, где результат) или вопрос человеку; до 4000 символов"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "report",
+            "question"
+          ],
+          "description": "report = итог задачи (по умолчанию); question = вопрос человеку с ожиданием ответа до 300 с"
+        },
+        "timeout_sec": {
+          "type": "integer",
+          "description": "сколько ждать ответ на question, сек (5..600, по умолчанию 300)"
+        },
+        "task_id": {
+          "type": "integer",
+          "description": "id задачи в task_queue (по умолчанию — текущая задача цикла)"
+        }
+      },
+      "required": [
+        "text"
       ]
     }
   }

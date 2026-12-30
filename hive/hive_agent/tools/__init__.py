@@ -47,6 +47,8 @@ from . import creds_tools
 from . import extra_tools
 # v0.5.2 (1f2e9eab s6): финализация задачи (замечание F человека)
 from . import finalize_tool
+# 0.9.17 P9(a): отчёт/вопрос человеку через human_request (report_to_human)
+from . import report_tools
 from ..plugins import loader as _plugin_loader
 
 __all__ = ["registry", "call", "openai_schemas", "TOOL_NAMES"]
@@ -95,6 +97,8 @@ _CALLABLES = {
     "jira_comment": http_api_tools.jira_comment,
     "zabbix_api": http_api_tools.zabbix_api,
     "itcrm_request": http_api_tools.itcrm_request,
+    # 0.9.18 P-INT (HTQ a2b42ef8): произвольные интеграции из app_settings
+    "integration_call": http_api_tools.integration_call,
     # v0.3.6 (4820cd03): P0-3 — маскированная самодиагностика конфига
     "config_selfcheck": selfcheck_tool.config_selfcheck,
     # v0.3.7 (4820cd03, Пакет A): честный запрос значения у человека
@@ -130,6 +134,8 @@ _CALLABLES = {
     "env_list": extra_tools.env_list,
     # v0.5.2 (1f2e9eab s6): «сделал -> финализировал -> цикл закончился»
     "finish_task": finalize_tool.finish_task,
+    # 0.9.17 P9(a): отчёт/вопрос человеку (human_request; kind report->info, RISK-1)
+    "report_to_human": report_tools.report_to_human,
 }
 
 TOOL_NAMES = list(_CALLABLES.keys())

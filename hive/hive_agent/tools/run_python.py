@@ -14,18 +14,43 @@ from ..path_guard import PathDenied
 __all__ = ["run_python_script"]
 
 
-def _python_interpreter(cfg) -> str:
-    """Интерпретатор Python для запуска скриптов.
+def _python_interpreter_ex(cfg):
+    """0.9.16 P5-FIX-1: (путь, источник) интерпретатора Python.
 
     В замороженном exe (PyInstaller) sys.executable = сам exe клиента, и запуск
     [sys.executable, script] означает «запустить себя с аргументами скрипта»
-    (argparse -> usage -> rc=2). Поэтому для frozen ищем настоящий Python:
-    настройка agent.python_executable -> env HIVE_PYTHON -> python/py в PATH ->
-    типовые пути установки. Пустая строка = не найден (вызывающий обязан вернуть
-    внятную ошибку, а не ложный прогон).
+    (argparse -> usage -> rc=2). Поэтому «запуск себя» отсекается не выбором
+    бинарника, а ФЛАГОМ --hive-run-script (см. hive_client.py::main, P5-FIX-2).
+
+    Приоритет (senior-порядок):
+      1) sys.executable (frozen) — свой exe с флагом --hive-run-script  -> "self"
+      2) python внутри _MEIPASS (если положен как datas)                -> "meipass"
+      3) config agent.python_executable                                 -> "config"
+      4) env HIVE_PYTHON                                                -> "env"
+      5) python/python3/py в PATH                                       -> "path"
+      6) типовые пути установки                                         -> "typical"
+    Пустая строка = не найден (вызывающий обязан вернуть внятную ошибку).
     """
     if not getattr(sys, "frozen", False):
-        return sys.executable
+        return sys.executable, "self"
+    # 1) свой exe: он умеет «запустить скрипт» по флагу (P5-FIX-2)
+    try:
+        if getattr(sys, "executable", "") and os.path.isfile(sys.executable):
+            return sys.executable, "self"
+    except OSError:
+        pass
+    # 2) интерпретатор внутри бандла (если положен как datas)
+    meipass = getattr(sys, "_MEIPASS", "") or ""
+    if meipass:
+        for rel in (("python", "python.exe"), ("python311", "python.exe"),
+                    ("runtime", "python.exe")):
+            p = os.path.join(meipass, *rel)
+            try:
+                if os.path.isfile(p):
+                    return p, "meipass"
+            except OSError:
+                continue
+    # 3..6) внешний — только fallback (как раньше)
     cand = []
     try:
         agent = dict(getattr(cfg, "agent", None) or {})
@@ -33,14 +58,14 @@ def _python_interpreter(cfg) -> str:
         agent = {}
     own = str(agent.get("python_executable") or "").strip()
     if own:
-        cand.append(own)
+        cand.append((own, "config"))
     env_p = str(os.environ.get("HIVE_PYTHON") or "").strip()
     if env_p:
-        cand.append(env_p)
+        cand.append((env_p, "env"))
     for name in ("python", "python3", "py"):
         w = shutil.which(name)
         if w:
-            cand.append(w)
+            cand.append((w, "path"))
     for base in (os.environ.get("LOCALAPPDATA", ""), r"C:\Program Files",
                  r"C:\Python311", r"C:\Python312"):
         if not base:
@@ -48,14 +73,22 @@ def _python_interpreter(cfg) -> str:
         for pat in (("Programs", "Python", "Python311", "python.exe"),
                     ("Programs", "Python", "Python312", "python.exe"),
                     ("Python311", "python.exe"), ("Python312", "python.exe")):
-            cand.append(os.path.join(base, *pat))
-    for c in cand:
+            cand.append((os.path.join(base, *pat), "typical"))
+    for c, src in cand:
         try:
             if c and os.path.isfile(c):
-                return c
+                return c, src
         except OSError:
             continue
-    return ""
+    return "", ""
+
+
+def _python_interpreter(cfg) -> str:
+    """Совместимая обёртка: только путь (источник — в _python_interpreter_ex)."""
+    try:
+        return _python_interpreter_ex(cfg)[0]
+    except Exception:
+        return ""
 
 
 _GUARD_TOKENS = ("hive_agent/", "hive_agent\\", "main.py", "config.json", ".db")
@@ -65,7 +98,8 @@ def _guard_check(code_or_path: str) -> str | None:
     low = code_or_path.lower()
     for tok in _GUARD_TOKENS:
         if tok in low:
-            return "GUARD: попытка записи в ядро клиента (%s) запрещена; артефакты — в workdirs" % tok
+            return "GUARD: попытка записи в ядро клиента (%s) запрещена; артефакты — в workdirs " \
+                   "(0.9.14 п.11: одноразовые скрипты — в workspace/tools/<task_id>/, проверенные — в tools/)" % tok
     return None
 
 
@@ -214,12 +248,31 @@ def run_python_script(ctx, script_path="", code="", script_args=None, cwd="",
     timeout_sec = clamp(timeout_sec, 5, 600, 60)
     max_output = clamp(max_output, 1000, 20000, 6000)
     args = list(script_args or [])
-    interp = _python_interpreter(cfg)
+    # 0.9.16 P5-FIX-1: приоритет СВОЕГО интерпретатора + источник (P5-FIX-4)
+    interp, python_source = _python_interpreter_ex(cfg)
     if not interp:
         return err("python-интерпретатор не найден: клиент собран в exe, а рядом нет "
                    "Python. Укажите agent.python_executable в config.json (путь к "
                    "python.exe) или задайте переменную окружения HIVE_PYTHON.")
-    if sp is not None:
+    # 0.9.16 P5-FIX-2: свой exe (frozen) запускает скрипт по флагу --hive-run-script;
+    # для code-строки пишем временный .py в cwd (runpy не принимает -c).
+    _self_run = bool(getattr(sys, "frozen", False)) and \
+        os.path.normcase(os.path.abspath(interp)) == os.path.normcase(os.path.abspath(sys.executable))
+    _tmp_code_path = None
+    if _self_run:
+        if sp is not None:
+            cmd = [interp, "--hive-run-script", str(sp)] + args
+        else:
+            try:
+                _tmp_code_path = os.path.join(
+                    str(cwd_p), "_hive_run_%s_%s.py" % (
+                        (ctx.get("session_id") or "s")[:8], ctx.get("step", 0)))
+                with open(_tmp_code_path, "w", encoding="utf-8") as _f:
+                    _f.write(code or "")
+            except OSError as e:
+                return err("не удалось создать временный скрипт в cwd: %s" % e)
+            cmd = [interp, "--hive-run-script", _tmp_code_path] + args
+    elif sp is not None:
         cmd = [interp, "-u", str(sp)] + args
     else:
         cmd = [interp, "-u", "-c", code] + args
@@ -227,7 +280,8 @@ def run_python_script(ctx, script_path="", code="", script_args=None, cwd="",
     # v0.3.3 (81679b76): переменные среды из конфигурации (секция env, панель
     # «Интеграции и переменные среды») + точечные env конкретного вызова.
     # ЗНАЧЕНИЯ В ВЫВОД НЕ ПОПАДАЮТ: наружу идут только ИМЕНА переменных.
-    env_used = dict(os.environ)
+    # 0.9.16 P5-FIX-3: НЕ наследуем _PYI_* (висячий _MEIPASS ломает дочерний процесс).
+    env_used = {k: v for k, v in os.environ.items() if not k.startswith("_PYI_")}
     cfg_env = {}
     if cfg is not None:
         cfg_env = getattr(cfg, "env", None) or {}
@@ -249,6 +303,12 @@ def run_python_script(ctx, script_path="", code="", script_args=None, cwd="",
                    returncode=-1, stdout=out[:max_output], stderr=errt[:max_output])
     except FileNotFoundError as e:
         return err("python не найден: %s" % e)
+    finally:
+        if _tmp_code_path:
+            try:
+                os.remove(_tmp_code_path)
+            except OSError:
+                pass
     duration = int((time.monotonic() - t0) * 1000)
     stdout = proc.stdout.decode("utf-8", "replace")
     stderr = proc.stderr.decode("utf-8", "replace")
@@ -268,6 +328,8 @@ def run_python_script(ctx, script_path="", code="", script_args=None, cwd="",
         stderr = stderr[:max(0, max_output - len(stdout))]
     return ok(returncode=proc.returncode, stdout=stdout, stderr=stderr,
               python_executable=interp,
+              # 0.9.16 P5-FIX-4: откуда взят интерпретатор (self|meipass|config|env|path|typical)
+              python_source=python_source,
               # v0.3.6 P0-5: основание «спросили / не спросили» (аудит)
               trusted_script=trusted_note,
               truncated=truncated, full_output_path=full_path, cwd=str(cwd_p),

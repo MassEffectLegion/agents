@@ -17,7 +17,7 @@ from . import http_tools as H
 
 # -------------------------------------------- нормализация базы API (P0-2) ---
 # Человек часто пишет в jira.base_url ссылку на задачу или UI-страницу
-# (https://pm.example.com/browse/SUP-123) — тогда путь склеивался в
+# (https://pm.datafort.ru/browse/SUP-123) — тогда путь склеивался в
 # .../browse/SUP-123/rest/api/2/... и Jira отвечала 405/HTML. Режем всё, что не
 # является корнем API, и честно сообщаем, что именно срезали.
 _UI_PATH_PREFIXES = ("/browse/", "/rest/", "/secure/", "/projects/", "/jira/",
@@ -49,6 +49,14 @@ def normalize_api_base(base: str) -> tuple:
     return out, notes
 
 
+def _INTEG_NAME_RE_OK(name: str) -> bool:
+    """0.9.18 P-INT: имя интеграции = [a-z0-9_]{2,32} (тот же контракт, что в
+    v05_dev/kg_settings.py::_INTEG_NAME_RE — дублируем намеренно: пакет
+    hive_agent НЕ должен импортировать v05_dev)."""
+    import re as _re
+    return bool(_re.match(r"^[a-z0-9_]{2,32}$", str(name or "")))
+
+
 def _safe_url(ctx, r) -> str:
     """URL для текста ошибки; маскирование не должно ронять генератор сообщения."""
     try:
@@ -63,7 +71,7 @@ def json_expect_error(ctx, r) -> str | None:
     if "html" in ctype:
         return ("получен HTML вместо JSON (Content-Type: %s, HTTP %s, url=%s). "
                 "Похоже, base_url указывает на UI-страницу (впишите КОРЕНЬ системы, "
-                "например https://pm.example.com — без /browse/...) либо сессия истекла "
+                "например https://pm.datafort.ru — без /browse/...) либо сессия истекла "
                 "и сервер вернул страницу логина. Проверьте токен/права и выполните "
                 "config_selfcheck." % (r.get("content_type"), r.get("status"),
                                         _safe_url(ctx, r)))
@@ -107,6 +115,8 @@ CONFIRM_SCOPE = {
     "jira_create": "always", "jira_comment": "always",
     "jira_transition": "write",
     "http_request": "write", "zabbix_api": "write", "itcrm_request": "write",
+    # 0.9.18 P-INT: произвольная интеграция — read без вопроса, write с вопросом
+    "integration_call": "write",
     # v0.4.1 (9686f513 P0-3): Confluence — пустая строка = спрашиваем никогда
     "confluence_search": "", "confluence_get": "",
     "confluence_create": "always", "confluence_update": "always",
@@ -250,7 +260,7 @@ def _jira_call(ctx, method, path, args, json_body=None, params=None):
         hint = ""
         if r["status"] in (400, 404, 405, 415):
             hint = (" Проверьте jira.base_url: должен быть КОРЕНЬ системы "
-                    "(https://pm.example.com), а не ссылка на задачу /browse/KEY.")
+                    "(https://pm.datafort.ru), а не ссылка на задачу /browse/KEY.")
         return json.dumps({"ok": False, "error": "Jira HTTP %s.%s" % (r["status"], hint),
                            **out}, ensure_ascii=False)
     bad = json_expect_error(ctx, r)          # P0-2 b: HTML вместо JSON = ошибка
@@ -474,4 +484,95 @@ def itcrm_request(ctx, args: dict) -> str:
     if bad:
         return json.dumps({"ok": False, "error": "ITCRM: %s" % bad, **out},
                           ensure_ascii=False)
+    return ok(**out)
+
+
+
+# ------------------------------------------------- integration_call (0.9.18) -
+
+def _integ_section(ctx, name: str) -> dict:
+    """Секция интеграции: integrations.<name> (0.9.18, из БД) либо секция верха.
+
+    0.9.18 P0-FIX (senior alfa rest#30, live-repro): ctx = dict {"cfg": AgentConfig}
+    (agent_loop), а НЕ dataclass — getattr(ctx, "integrations") секцию не находил,
+    и integration_call ВСЕГДА отвечал «не настроена». Секция живёт на cfg.
+    Тихая неудача -> {} (дальше — человекочитаемая ошибка «не настроена»).
+    """
+    try:
+        _cfgx = ctx.get("cfg") if isinstance(ctx, dict) else ctx
+        ints = getattr(_cfgx, "integrations", None) or {}
+        if isinstance(ints, dict):
+            sec = ints.get(name)
+            if isinstance(sec, dict) and sec:
+                return sec
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        sec = H._section(ctx, name)
+        return sec if isinstance(sec, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def integration_call(ctx, args: dict) -> str:
+    """0.9.18 P-INT: вызов ЛЮБОЙ интеграции, настроенной человеком в БД.
+
+    args: name, method, path, body(json|str), params, headers, timeout.
+    СЕКРЕТОВ В ARGS НЕТ и быть не может: логин/пароль/токен читаются ВНУТРИ из
+    секции `integrations.<name>` (app_settings, DPAPI at-rest) и подставляются
+    в заголовки здесь же. Значение пароля НЕ приходит от модели, НЕ возвращается
+    в ответе и маскируется H.mask_secrets на всех путях вывода.
+
+    Отличие от http_request: URL собирать не надо — берём base_url секции и
+    относительный path (как itcrm_request), а учётные данные — из БД, а не из
+    config.http.secrets.
+    """
+    import base64
+    name = str((args or {}).get("name") or "").strip().lower()
+    if not name:
+        return err("нужен name интеграции (например 'gitlab'); настроенные — "
+                   "вкладка «Настройки» → «Интеграции»")
+    if not _INTEG_NAME_RE_OK(name):
+        return err("некорректное имя интеграции: %r (a-z0-9_, 2..32)" % name)
+    sec = _integ_section(ctx, name)
+    if not isinstance(sec, dict) or not sec:
+        return err("интеграция '%s' не настроена: добавьте её в настройках "
+                   "(integrations.%s.base_url + логин/пароль или токен)" % (name, name))
+    raw_base = (sec.get("base_url") or sec.get("url") or "").strip()
+    base, base_notes = normalize_api_base(raw_base)
+    if not base:
+        return err("конфиг не задан: %s — укажите base_url (КОРЕНЬ системы, "
+                   "без пути к странице)" % name)
+    path = str(args.get("path") or "")
+    if not path:
+        return err("нужен path (относительный путь API, например /api/v4/projects)")
+    if not path.startswith("/"):
+        path = "/" + path
+    method = str(args.get("method", "GET")).upper()
+    headers = dict(sec.get("headers") or {})
+    # --- учётные данные: ТОЛЬКО из секции БД, наружу не отдаём ---------------
+    if sec.get("token") or sec.get("pat") or sec.get("api_key"):
+        tok = str(sec.get("token") or sec.get("pat") or sec.get("api_key"))
+        hdr_name = str(sec.get("token_header") or "Authorization")
+        prefix = str(sec.get("token_prefix") or "Bearer")
+        headers[hdr_name] = (prefix + " " + tok).strip()
+    elif sec.get("username") or sec.get("user"):
+        user = str(sec.get("username") or sec.get("user") or "")
+        pwd = str(sec.get("password") or sec.get("passwd") or sec.get("pwd") or "")
+        if user or pwd:
+            b64 = base64.b64encode(("%s:%s" % (user, pwd)).encode("utf-8")).decode("ascii")
+            headers["Authorization"] = "Basic " + b64
+    try:
+        r = H._request(ctx, method, base + path, headers=headers,
+                       params=args.get("params"), json_body=args.get("json"),
+                       body=args.get("body"), timeout=args.get("timeout"))
+    except Exception as ex:
+        return err(H.mask_secrets(ctx, "%s: %s" % (name, ex)))
+    out = H._shape_result(ctx, r, args)
+    out["integration"] = name
+    if base_notes:
+        out["base_url_normalized"] = base_notes
+    if r["status"] >= 400:
+        return json.dumps({"ok": False, "error": "%s HTTP %s" % (name, r["status"]),
+                           **out}, ensure_ascii=False)
     return ok(**out)

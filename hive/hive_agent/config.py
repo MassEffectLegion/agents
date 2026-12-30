@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 __all__ = ["AgentConfig", "load_config", "mask_secret", "DEFAULT_API_BASE", "CONFIRM_POLICIES"]
 
-DEFAULT_API_BASE = "https://api.example.com/v1"
+DEFAULT_API_BASE = "https://api.aihive.dfcloud.ru/v1"
 
 # v0.3.4 (99446aca): четыре уровня отношения к потенциально опасным действиям.
 CONFIRM_POLICIES = ("deny_always", "ask", "allow_session", "allow_always")
@@ -28,11 +28,26 @@ def mask_secret(v) -> str:
 
 
 def load_config(path: str) -> dict:
-    """Прочитать config.json. Отсутствие файла -> {} (инструменты вернут «конфиг не задан»)."""
+    """Прочитать config.json. Отсутствие файла -> {} (инструменты вернут «конфиг не задан»).
+
+    0.9.17 P1 (замечание человека №1): после однократной миграции ИСТОЧНИК ПРАВДЫ —
+    таблица app_settings (SQLite, hive_agent/settings_store.py). config.json остаётся
+    DUMP-ом для отката и НЕ читается. БД нет / app_settings пуст / слой упал ->
+    читаем config.json как раньше (нулевая регрессия для longlive, RAG, MCP,
+    workers, yaml-skills).
+    """
     if not path or not os.path.isfile(path):
         return {}
     with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
+        data = json.load(f)
+    try:
+        from . import settings_store as _ss
+        _eff = _ss.effective_config(path, data)
+        if _eff:
+            return _eff
+    except Exception:  # noqa: BLE001 — слой настроек НЕ должен ломать загрузку конфига
+        pass
+    return data
 
 
 @dataclass
@@ -44,7 +59,7 @@ class AgentConfig:
     vision_fallbacks: list = field(default_factory=list)
     workdirs: list = field(default_factory=list)
     max_steps: int = 20
-    max_tokens: int = 4096
+    max_tokens: int = 500000  # 0.9.17 P10 (GO человека ff2efdbb): дефолт 0.5M
     # v0.5.2 (1f2e9eab s6, замечание F): логика завершения задачи.
     #   "once"     - успешный finish_task завершает цикл («сделал -> финализировал ->
     #                цикл закончился»); артефакты при этом проверены харнесом.
@@ -123,6 +138,10 @@ class AgentConfig:
     itcrm: dict = field(default_factory=dict)
     # v0.4.1 (9686f513, P0-3): Confluence (техдоки). base_url + token | username+password
     confluence: dict = field(default_factory=dict)
+    # 0.9.18 P-INT (HTQ a2b42ef8): произвольные интеграции из app_settings
+    # (integrations.<name>.*). Значения-секреты приходят уже DPAPI-unprotected
+    # (settings_store.is_secret_key), в лог/вывод НЕ пишутся.
+    integrations: dict = field(default_factory=dict)
     # v0.4.2 (9686f513): подключаемые библиотеки (GO человека 15.12, HR dd699a5e).
     # enabled/dirs/allow_untrusted/trusted_hashes/disabled/only — см. plugins/loader.py
     plugins: dict = field(default_factory=dict)
@@ -179,10 +198,22 @@ class AgentConfig:
         c.ssh = cfg.get("ssh", {}) or {}
         c.ssh_home = cfg.get("ssh_home", {}) or {}
         c.http = cfg.get("http", {}) or {}
+        # 0.9.14 п.В compat: 0.9.13 и старше НЕ знали allow_all_hosts и имели
+        # семантику «пустой allowed_hosts = разрешено всё». 0.9.14 — fail-closed
+        # (пусто = только хосты интеграций). Чтобы старые конфиги НЕ потеряли
+        # доступ «на лету», при отсутствии ЯВНОГО флага ставим True (поведение
+        # как было). Новые конфиги (config.example.json) несут false.
+        if isinstance(c.http, dict) and "allow_all_hosts" not in c.http:
+            c.http = dict(c.http)
+            c.http["allow_all_hosts"] = True
         c.jira = cfg.get("jira", {}) or {}
         c.zabbix = cfg.get("zabbix", {}) or {}
         c.itcrm = cfg.get("itcrm", {}) or {}
         c.confluence = cfg.get("confluence", {}) or {}
+        # 0.9.18 P-INT: секция произвольных интеграций (app_settings / dump)
+        _ints = cfg.get("integrations", {}) or {}
+        c.integrations = {str(k): (v if isinstance(v, dict) else {})
+                          for k, v in _ints.items()} if isinstance(_ints, dict) else {}
         c.plugins = cfg.get("plugins", {}) or {}
         c.browser = cfg.get("browser", {}) or {}
         # confirm_tools: человек может расширить/сузить список в agent.confirm_tools
@@ -198,7 +229,7 @@ class AgentConfig:
             # 0.9.6 ['3DB-096']: третья БД — доп-агенты (extra_path, как sub_path)
             c.extra_db_path = str(db.get("extra_path", "") or "")
         c.max_steps = int(agent.get("max_steps", 20))
-        c.max_tokens = int(agent.get("max_tokens", 4096))
+        c.max_tokens = int(agent.get("max_tokens", 500000))
         # v0.5.2: неизвестное значение = longlive, а не падение конфига
         _tm = str(agent.get("task_mode", "longlive") or "longlive").strip().lower()
         c.task_mode = _tm if _tm in ("once", "longlive") else "longlive"

@@ -70,7 +70,54 @@ MODEL_ROLE_TAGS = {
 # живут в <details> «экспертные» (f00446b) и ждут включения.
 LIMITS_ENABLED_KEY = "agent.limits_enabled"
 INTEGRATIONS = ("jira", "confluence", "itcrm", "zabbix")   # «жиры\конфлюенс\itcrm» + имеющийся zabbix
+# 0.9.18 P-INT (HTQ a2b42ef8): «жиры\конфлюенс\itcrm» + имеющийся zabbix
+# LEGACY = прежние 4 секции верхнего уровня: НЕ трогаем (их читают инструменты-
+# alias'ы jira_*/zabbix_*/itcrm_*/confluence_* — нулевая регрессия).
+# Произвольные интеграции живут в app_settings в секции integrations.<name>.*
+# (DPAPI для password/token авто — settings_store.is_secret_key).
+LEGACY_INTEGRATIONS = INTEGRATIONS
+INTEGRATIONS_PREFIX = "integrations"
+_INTEG_NAME_RE = re.compile(r"^[a-z0-9_]{2,32}$")
 _URL_RE = re.compile(r"^https?://[^\s]+$", re.I)
+
+
+def dynamic_integrations(cfg: dict | None = None) -> tuple:
+    """Имена интеграций для UI/валидации: 4 legacy + ключи секции integrations.*.
+
+    Порядок: legacy первыми (привычная раскладка экрана), новые — по алфавиту.
+    Тихая неудача = только legacy (экран жив, регрессии нет).
+    """
+    names = list(LEGACY_INTEGRATIONS)
+    try:
+        sec = (cfg or {}).get(INTEGRATIONS_PREFIX) or {}
+        if isinstance(sec, dict):
+            for k in sorted(sec.keys()):
+                k = str(k)
+                if k and k not in names:
+                    names.append(k)
+    except Exception:  # noqa: BLE001
+        pass
+    return tuple(names)
+
+
+def _skills_dir_view(cfg: dict | None = None) -> dict:
+    """0.9.18 P-SKILLS-DIR: что UI показывает про каталог навыков.
+
+    configured = что записано в БД (skills.dir);
+    effective  = он же, если каталог реально существует;
+    is_default = True, когда настройки нет (навыки ищутся по прежним 3 кандидатам,
+                 и человек видит временный путь _MEIxxxx — кнопка «Инициализация»).
+    """
+    out = {"configured": "", "effective": "", "is_default": True}
+    try:
+        sec = (cfg or {}).get("skills") or {}
+        d = str(sec.get("dir") or "").strip() if isinstance(sec, dict) else ""
+        out["configured"] = d
+        out["is_default"] = not bool(d)
+        out["effective"] = d if (d and os.path.isdir(d)) else ""
+    except Exception:  # noqa: BLE001
+        pass
+    return out
 
 
 def now() -> str:
@@ -253,8 +300,12 @@ class SettingsService:
         """Один вызов = весь экран настроек (секреты замаскированы)."""
         cfg = self.effective()
         integ = {}
-        for name in INTEGRATIONS:
+        # 0.9.18 P-INT: имена динамические (legacy 4 + integrations.<name> из БД).
+        # Блок: cfg[name] (legacy) либо cfg["integrations"][name] (произвольная).
+        for name in dynamic_integrations(cfg):
             block = _get_path(cfg, name, {}) or {}
+            if not block:
+                block = _get_path(cfg, "%s.%s" % (INTEGRATIONS_PREFIX, name), {}) or {}
             integ[name] = {
                 "url": block.get("url", "") if isinstance(block, dict) else "",
                 "user": (block.get("user") or block.get("username") or "") if isinstance(block, dict) else "",
@@ -287,6 +338,43 @@ class SettingsService:
             mcp_servers = _mb.servers_view()
         except Exception:  # noqa: BLE001
             mcp_servers = []
+        # 0.9.18 P-VIS: видимость подключаемых библиотек (браузер/рабочий стол).
+        # Паттерн mcp_servers выше: ЛЮБАЯ ошибка -> пустая секция, экран жив.
+        # Порт CDP проверяем коротким connect (0.3 c) — это и есть «подключён».
+        plugins_status = {}
+        try:
+            _bcfg = _get_path(cfg, "browser", {}) or {}
+            if not isinstance(_bcfg, dict):
+                _bcfg = {}
+            try:
+                _bport = int(_bcfg.get("attach_port") or 9222)
+            except (TypeError, ValueError):
+                _bport = 9222
+            _bup = False
+            try:
+                import socket as _sock
+                _s = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+                _s.settimeout(0.3)
+                _bup = (_s.connect_ex(("127.0.0.1", _bport)) == 0)
+                _s.close()
+            except Exception:  # noqa: BLE001
+                _bup = False
+            plugins_status = {
+                "browser": {
+                    "cdp_running": bool(_bup),
+                    "attach_port": _bport,
+                    "allow_attach": bool(_bcfg.get("allow_attach", True)),
+                    "allow_launch": bool(_bcfg.get("allow_launch", True)),
+                    "mode": "attach" if _bup else "",
+                },
+                "desktop": {
+                    # desktop-плагин секции конфига не имеет: доступен на Windows
+                    "available": (os.name == "nt"),
+                    "vision_model": str(_get_path(cfg, "vision_model", "") or ""),
+                },
+            }
+        except Exception:  # noqa: BLE001
+            plugins_status = {}
         try:
             skill = str(_get_path(cfg, "agent.skill", "") or "")
         except Exception:  # noqa: BLE001
@@ -327,9 +415,13 @@ class SettingsService:
             ],
             # 0.9.3 (47aa6c4c): экран расширений — MCP-статусы + активный навык
             "mcp_servers": mcp_servers,
+            # 0.9.18 P-VIS: браузер/рабочий стол (тихая неудача -> {})
+            "plugins_status": plugins_status,
             "skill": skill,
             "skills": skills_list,
             "skill_active": skill,
+            # 0.9.18 P-SKILLS-DIR: каталог навыков из БД (пусто = прежний поиск)
+            "skills_dir": _skills_dir_view(cfg),
             "integrations": integ,
             "models": models,
             # S7 (199251a8): режим работы + слоты моделей (один combo в UI)
@@ -347,6 +439,10 @@ class SettingsService:
                 "max_context_tokens": _get_path(cfg, "agent.max_context_tokens", 450000),
                 "cycle_restart_percent": _get_path(cfg, "agent.cycle_restart_percent", 80),
                 "cycle_restart_tokens": _get_path(cfg, "agent.cycle_restart_tokens", 0),
+            },
+            # 0.9.14 п.6: секция «Интерфейс» (слайдер масштаба шрифта в UI)
+            "ui": {
+                "font_scale": float(_get_path(cfg, "ui.font_scale", 1.0) or 1.0),
             },
             "dirty": sorted(self.overrides.keys()),
         }
@@ -735,9 +831,17 @@ class SettingsService:
 
     def set_integration(self, name: str, *, url: str | None = None, user: str | None = None,
                         password: str | None = None, token: str | None = None) -> dict:
-        if name not in INTEGRATIONS:
-            raise SettingsError(f"неизвестная интеграция '{name}' (есть {', '.join(INTEGRATIONS)})")
+        # 0.9.18 P-INT: произвольные имена. 4 legacy — как раньше (секция верхнего
+        # уровня); новое имя — в секцию integrations.<name> (валидация regex).
+        name = str(name or "").strip().lower()
+        if name not in LEGACY_INTEGRATIONS and not _INTEG_NAME_RE.match(name):
+            raise SettingsError(
+                "имя интеграции: только a-z0-9_ длиной 2..32 (получено: %r); "
+                "легаси: %s" % (name, ", ".join(LEGACY_INTEGRATIONS)))
         cur = dict(_get_path(self.effective(), name, {}) or {})
+        if not cur:
+            cur = dict(_get_path(self.effective(),
+                                 "%s.%s" % (INTEGRATIONS_PREFIX, name), {}) or {})
         if url is not None:
             u = url.strip()
             if u and not _URL_RE.match(u):
@@ -750,9 +854,160 @@ class SettingsService:
             cur["password"] = password
         if token:
             cur["token"] = token
-        self.overrides[name] = cur
-        return {"integration": name, "url": cur.get("url", ""), "user": cur.get("user", ""),
+        # 0.9.18 P-INT: legacy -> overrides[name]; произвольная -> overrides[
+        # "integrations.<name>"] (один ключ без точек внутри -> _set_path не нужен).
+        _key = name if name in LEGACY_INTEGRATIONS else "%s.%s" % (INTEGRATIONS_PREFIX, name)
+        self.overrides[_key] = cur
+        return {"integration": name, "key": _key, "url": cur.get("url", ""),
+                "user": cur.get("user", ""),
                 "password_set": bool(cur.get("password")), "token_set": bool(cur.get("token"))}
+
+    def remove_integration(self, name: str) -> dict:
+        """0.9.18 P-INT: удалить произвольную интеграцию (черновик).
+
+        Legacy-4 НЕ удаляем: их читают инструменты-alias'ы (jira_search,
+        zabbix_api, itcrm_request, confluence_*) — удаление сломало бы их.
+        Пишем целиком секцию integrations (read-modify-write), снимая точечные
+        overrides по этому имени.
+        """
+        name = str(name or "").strip().lower()
+        if name in LEGACY_INTEGRATIONS:
+            raise SettingsError(
+                "легаси-интеграцию '%s' удалить нельзя (её читают инструменты-alias'ы)" % name)
+        if not _INTEG_NAME_RE.match(name):
+            raise SettingsError("нет такой интеграции: %r" % (name,))
+        eff = self.effective()
+        sec = dict(_get_path(eff, INTEGRATIONS_PREFIX, {}) or {})
+        key = "%s.%s" % (INTEGRATIONS_PREFIX, name)
+        if name not in sec and not _get_path(eff, key, None):
+            raise SettingsError("интеграция '%s' не найдена" % name)
+        sec.pop(name, None)
+        self.overrides[INTEGRATIONS_PREFIX] = sec
+        self.overrides.pop(key, None)
+        self.overrides.pop(name, None)
+        return {"removed": name, "remaining": sorted(sec.keys())}
+
+    # ---------- 0.9.18 P-MCP: MCP-серверы в app_settings ----------
+    # app_settings — key-value с dotted-путями, поэтому сервер ложится как
+    # mcp.servers.<name>.{name,transport,command,url,args,enabled} (ОБЪЕКТ).
+    # McpConfig.from_dict принимает и объект, и массив (см. ханк #8).
+    def _mcp_store(self):
+        """SettingsStore над app_settings (None, если путь к БД не определить)."""
+        try:
+            from hive_agent import settings_store as _ss
+            dbp = _ss.default_db_path(self.config_path)
+            if not dbp:
+                return None
+            return _ss.SettingsStore(dbp)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def mcp_add(self, name, transport="stdio", command="", url="", args=None,
+                enabled=True) -> dict:
+        """0.9.18 P-MCP: добавить/обновить MCP-сервер в app_settings.
+
+        Валидация ДО записи; имя — как SERVER_NAME_RE в hive_agent/mcp/config.py.
+        Секретов не пишем (env-секреты MCP запрещены и в самом McpConfig).
+        """
+        nm = str(name or "").strip().lower()
+        if not re.match(r"^[a-z0-9][a-z0-9_-]{0,31}$", nm):
+            raise SettingsError("имя MCP-сервера: ^[a-z0-9][a-z0-9_-]{0,31}$ "
+                                "(латиница, цифры, _ и -)")
+        tr = str(transport or "stdio").strip().lower()
+        if tr not in ("stdio", "http"):
+            raise SettingsError("transport: только stdio или http")
+        cmd = str(command or "").strip()
+        u = str(url or "").strip()
+        if tr == "stdio" and not cmd:
+            raise SettingsError("stdio: нужен command")
+        if tr == "http":
+            if not u:
+                raise SettingsError("http: нужен url")
+            if not _URL_RE.match(u):
+                raise SettingsError("http: url не похож на http(s)://…")
+        al = [str(a) for a in (args or []) if str(a)]
+        store = self._mcp_store()
+        if store is None:
+            raise SettingsError("app_settings недоступна (путь к БД не определён)")
+        try:
+            base = "mcp.servers." + nm
+            flat = {base + ".name": nm, base + ".transport": tr,
+                    base + ".command": cmd, base + ".url": u,
+                    base + ".args": al, base + ".enabled": bool(enabled)}
+            n = store.set_many(flat)
+        finally:
+            try:
+                store.close()
+            except Exception:  # noqa: BLE001
+                pass
+        out = {"ok": True, "name": nm, "transport": tr, "written": n}
+        if tr == "http":
+            out["warning"] = ("http-транспорт в 0.9.17 McpConfig не поддержан "
+                              "(validate_server_spec требует command) — сервер будет failed")
+        return out
+
+    def mcp_remove(self, name) -> dict:
+        """0.9.18 P-MCP: удалить MCP-сервер (все ключи mcp.servers.<name>.*)."""
+        nm = str(name or "").strip().lower()
+        if not nm:
+            raise SettingsError("не задано имя MCP-сервера")
+        store = self._mcp_store()
+        if store is None:
+            raise SettingsError("app_settings недоступна (путь к БД не определён)")
+        removed = 0
+        try:
+            pref = "mcp.servers." + nm + "."
+            for k in list(store.all_flat().keys()):
+                if k.startswith(pref) and store.delete(k):
+                    removed += 1
+        finally:
+            try:
+                store.close()
+            except Exception:  # noqa: BLE001
+                pass
+        if not removed:
+            raise SettingsError("MCP-сервер не найден: " + nm)
+        return {"ok": True, "name": nm, "removed": removed}
+
+    def set_skills_dir(self, path: str, init_examples: bool = False) -> dict:
+        """0.9.18 P-SKILLS-DIR: каталог навыков человека (app_settings skills.dir).
+
+        Пустая строка = сброс (возврат к прежнему порядку skills_dirs).
+        init_examples=True -> mkdir + 3 примера (security/doc_writer/postgres_expert)
+        ПРЯМО в выбранный каталог (не в <каталог>/skills: skills_dirs кладёт
+        skills.dir как ГОТОВЫЙ корень навыков, см. hive_agent/skills.py).
+        Запись — черновик overrides (как остальные set_*), config.json/БД трогает
+        только явное «Сохранить».
+        """
+        p = str(path or "").strip().strip('"').rstrip("\\/")
+        if not p:
+            self.overrides["skills.dir"] = ""
+            return {"skills_dir": "", "reset": True, "created": []}
+        if not os.path.isdir(p):
+            try:
+                os.makedirs(p, exist_ok=True)
+            except Exception as ex:  # noqa: BLE001
+                raise SettingsError("каталог создать недоступно: %s (%s: %s)"
+                                    % (p, type(ex).__name__, ex))
+        made = []
+        if init_examples:
+            try:
+                from hive_agent import skills as _sk
+                for k in ("security", "doc_writer", "postgres_expert"):
+                    d = os.path.join(p, k)
+                    fp = os.path.join(d, "SKILL.md")
+                    try:
+                        os.makedirs(d, exist_ok=True)
+                        if not os.path.isfile(fp):
+                            with open(fp, "w", encoding="utf-8", newline="\n") as f:
+                                f.write(_sk._example_md(k))
+                        made.append(k)
+                    except Exception:  # noqa: BLE001
+                        continue
+            except Exception:  # noqa: BLE001
+                made = []
+        self.overrides["skills.dir"] = p
+        return {"skills_dir": p, "created": made, "examples": bool(init_examples)}
 
     def set_tools_allowed(self, tools: list[str]) -> dict:
         if not tools:
@@ -790,7 +1045,12 @@ class SettingsService:
 
     def set_limits(self, **kw) -> dict:
         lim = dict(_get_path(self.effective(), "agent", {}) or {})
-        for key, (lo, hi) in {"max_steps": (1, 500), "max_tokens": (256, 200000),
+        # 0.9.19 FIX-0 (SPEC §0, P0): max_tokens 200000 -> 1000000.
+        # В 0.9.18 правку из PATCH_MANIFEST_0918 НЕ применили -> человек видел
+        # «SettingsError: max_tokens вне диапазона 256…200000». Единое значение
+        # во ВСЕХ 4 местах (kg_settings/agent_api/index.html/agent_tab) — стык FIX-0.
+        # ВНИМАНИЕ: max_context_tokens остаётся 2000000 (не путать с 200000).
+        for key, (lo, hi) in {"max_steps": (1, 500), "max_tokens": (256, 1000000),
                                 "max_context_tokens": (16384, 2000000)}.items():
             if key in kw and kw[key] is not None:
                 try:
@@ -885,6 +1145,23 @@ class SettingsService:
         self.overrides["agent.sub_db_path"] = os.path.normpath(p)
         self.overrides["db.sub_path"] = os.path.normpath(p)
         return {"sub_db_path": os.path.normpath(p)}
+
+    # 0.9.14 п.6 (HR 153b2681): секция «Интерфейс» — масштаб шрифта.
+    # Фронт (agent.js collectSettingsPayload) шлёт p.ui = {font_scale: 0.5..2.0};
+    # раньше apply_payload не знал про "ui" -> значение терялось (слайдер жил
+    # только live-в CSS var --fs и сбрасывался при следующем settings_view).
+    def set_ui(self, ui: dict) -> dict:
+        fs = (ui or {}).get("font_scale")
+        if fs is None:
+            raise SettingsError("ui: нет font_scale")
+        try:
+            fs = round(float(fs), 3)
+        except (TypeError, ValueError):
+            raise SettingsError("ui.font_scale: ожидается число") from None
+        if not (0.5 <= fs <= 2.0):
+            raise SettingsError("ui.font_scale: вне диапазона 0.5-2.0")
+        self.overrides["ui.font_scale"] = fs
+        return {"ui.font_scale": fs}
 
     # ---------- v0.5.3 (HTQ fc3aa491): логика работы агентов (ТЗ человека) ----------
     # «рой = обработка за раз ОДНОЙ активной задачи» (serial) ИЛИ
@@ -1046,6 +1323,10 @@ class SettingsService:
             if "sub_db_path" in payload:
                 recognized.append("sub_db_path")
                 self.set_sub_db_path(payload["sub_db_path"]); applied.append("sub_db_path")
+            # 0.9.14 п.6: секция «Интерфейс» (масштаб шрифта, ui.font_scale)
+            if "ui" in payload:
+                recognized.append("ui")
+                self.set_ui(payload["ui"] or {}); applied.append("ui")
             # ВАЖНО: «распознано, но не изменилось» (например, вбит тот же токен) - НЕ ошибка.
             # Ошибка - только когда payload вообще не понят: иначе UI не смог бы «просто сохранить».
             if not recognized:

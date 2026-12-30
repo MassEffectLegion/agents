@@ -1,6 +1,6 @@
 {
   "aihive": {
-    "api_base": "https://api.example.com/v1",
+    "api_base": "https://api.aihive.dfcloud.ru/v1",
     "api_key": "<API-ТОКЕН — НЕ КОММИТИТЬ, задать локально>",
     "model": "qwen3.8-27b-df",
     "max_steps": 20,
@@ -19,8 +19,8 @@
   "db_api_url": null,
   "ssh": null,
   "ssh_home": null,
-  "_comment_postgres": "опционально: {\"host\":\"127.0.0.1\",\"port\":5432,\"db\":\"agents\",\"user\":\"...\",\"password\":\"...\",\"schemas\":[\"agents_main\",\"public\"],\"allow_write\":false}",
-  "_comment_db_api": "опционально: \"http://127.0.0.1:8888\"",
+  "_comment_postgres": "опционально: {\"host\":\"192.0.2.77\",\"port\":5432,\"db\":\"agents\",\"user\":\"...\",\"password\":\"...\",\"schemas\":[\"agents_main\",\"public\"],\"allow_write\":false}",
+  "_comment_db_api": "опционально: \"http://192.0.2.88:8888\"",
   "_comment_ssh": "опционально: {\"default_home_host\":\"home\",\"servers\":{\"home\":{\"host\":\"...\",\"port\":22,\"user\":\"...\",\"key_path\":\"...\"}},\"upload_dirs\":[\"/tmp\"],\"max_download_bytes\":52428800}",
   "_comment_ssh_home": "опционально: {\"ip\":\"...\",\"port\":22,\"user\":\"...\",\"key_path\":\"...\"}",
   "_comment_selfcheck": "Проверить, что заполнено/пусто и что настроить: инструмент config_selfcheck (sections=[...], probe=true для живых проб).",

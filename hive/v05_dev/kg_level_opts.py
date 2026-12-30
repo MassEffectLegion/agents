@@ -221,5 +221,8 @@ def norm_level_opts(level, raw) -> dict:
     if py is not None and not isinstance(py, str):
         py = _as_str(py)
     out["prompts_yaml"] = (py or None)
+    # 0.9.19 FIX-5 (SPEC §5): allow_extra — гейт доп. механизмов (mid-review/
+    # sub_team/extra_team). basic -> всегда False (1 агент, доп. нет).
+    out["allow_extra"] = _as_bool(raw.get("allow_extra"), False) if lv != "basic" else False
 
     return out

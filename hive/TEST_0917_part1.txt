@@ -1,0 +1,311 @@
+CMD: v05_dev\apply_p5_v0917.py E:\df_agents\shared\artifacts\5ed01204_0917_work
+RC=0
+  hunk applied: agent_loop.py: _LIVE_LOOPS -> +_UNLIMITED_STEPS
+  hunk applied: agent_loop.py:864 range(max_steps) -> eff_max_steps
+  hunk applied: agent_loop.py:1015 stop_reason=max_steps -> eff_max_steps
+OK agent_loop.py 3 hunk(s) applied
+
+---STDERR---
+
+
+CMD: v05_dev\apply_p7_v0917.py E:\df_agents\shared\artifacts\5ed01204_0917_work
+RC=0
+  hunk applied: agent_tab.py:251 task_mode -> task_mode|level_opts.logic|longlive
+OK agent_tab.py 1 hunk(s) applied
+
+---STDERR---
+
+
+CMD: v05_dev\apply_ui_p4_v0917.py E:\df_agents\shared\artifacts\5ed01204_0917_work
+RC=2
+PRE-SCAN ui/**: «НАТО» найдено вхождений: 3
+  pre  ui/agent.js:1837  // 0.9.8 S5 (0b330c39): ручное имя агента (пусто = авто НАТО)
+  pre  ui/index.html:325  <!-- 0.9.8 S5 (0b330c39): ручное имя агента (пусто = НАТО) -->
+  pre  ui/index.html:326  <label class="mode-cell" title="имя основного агента; пусто — автNombre из классификации НАТО">имя <input id="agent-custom-name" type="text" maxlength="24" plac
+
+---STDERR---
+FAIL: anchor в ui\index.html встречается 0 раз (нужно ровно 1): '              <!-- 0.9.8 S5 (0b330c39): ручное имя агента (пусто = НАТО) -->\n              <label class="mode-cell" titl'
+
+
+CMD: v05_dev\apply_ui_p8_v0917.py E:\df_agents\shared\artifacts\5ed01204_0917_work
+RC=2
+
+---STDERR---
+FAIL: anchor в ui\index.html встречается 0 раз (нужно ровно 1): '            <label>Уровень работы\n              <select id="tk-level">\n                <option value="basic">базовый — 1'
+
+
+CMD: v05_dev\apply_p10_v2_v0917.py E:\df_agents\shared\artifacts\5ed01204_0917_work
+RC=2
+
+---STDERR---
+FAIL: agent_tab.py: якорь встретился 0 раз (нужно 1): валидатор: max_tokens потолок 262144 -> 1048576 (человек выставляет сам)
+  head='    for key, lo, hi in (("max_steps", 1, 300), ("max_tokens", 256, 262144),\n'
+
+
+CMD: v05_dev\test_limits_off_v0917.py
+RC=1
+== test_limits_off_v0917: repo=E:\df_agents\shared\artifacts\5ed01204_0917_work
+[1] limits_enabled=False -> НЕ стоп на 20
+  FAIL limits_off: steps_used >= 25 | steps=1
+  PASS limits_off: stop_reason != 'max_steps' | reason='MockStore' object has no attribute 'append_tool_event'
+[2] limits_enabled=True, max_steps=5 -> стоп на 5
+  FAIL limits_on: steps_used == 5 | steps=1
+  FAIL limits_on: stop_reason == 'max_steps' | reason='MockStore' object has no attribute 'append_tool_event'
+PASS=1 FAIL=3
+
+---STDERR---
+Traceback (most recent call last):
+  File "E:\df_agents\shared\artifacts\5ed01204_0917_work\hive_agent\agent_loop.py", line 674, in run
+    self._run_inner(task, session_id)
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+  File "E:\df_agents\shared\artifacts\5ed01204_0917_work\hive_agent\agent_loop.py", line 1012, in _run_inner
+    self._handle_tool_call(session_id, tc, messages, step,
+    ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                           batch_candidates=write_tools)
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\df_agents\shared\artifacts\5ed01204_0917_work\hive_agent\agent_loop.py", line 509, in _handle_tool_call
+    event_id = self.store.append_tool_event(session_id, tc_id, name, args)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: 'MockStore' object has no attribute 'append_tool_event'. Did you mean: 'finish_tool_event'?
+Traceback (most recent call last):
+  File "E:\df_agents\shared\artifacts\5ed01204_0917_work\hive_agent\agent_loop.py", line 674, in run
+    self._run_inner(task, session_id)
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+  File "E:\df_agents\shared\artifacts\5ed01204_0917_work\hive_agent\agent_loop.py", line 1012, in _run_inner
+    self._handle_tool_call(session_id, tc, messages, step,
+    ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                           batch_candidates=write_tools)
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\df_agents\shared\artifacts\5ed01204_0917_work\hive_agent\agent_loop.py", line 509, in _handle_tool_call
+    event_id = self.store.append_tool_event(session_id, tc_id, name, args)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: 'MockStore' object has no attribute 'append_tool_event'. Did you mean: 'finish_tool_event'?
+
+
+CMD: v05_dev\test_task_mode_v0917.py
+RC=1
+== test_task_mode_v0917: repo=E:\df_agents\shared\artifacts\5ed01204_0917_work
+[1] статическая проверка патча P7 в agent_tab.py
+  PASS agent_tab.py: есть fallback level_opts.logic
+  PASS agent_tab.py: канон task_mode читается из agent
+  PASS agent_tab.py: старый однострочный task_mode-якорь удалён
+[2] поведение: once -> LongLive НЕ стартует
+  FAIL agent.logic='once' -> резолв 'once' | tm=longlive
+  FAIL agent.logic='once' -> LongLive НЕ стартовал | started=1
+  PASS level_opts.logic='once' -> резолв 'once' | tm=once
+  PASS level_opts.logic='once' -> LongLive НЕ стартовал | started=0
+[3] канон task_mode главнее logic
+  PASS agent.task_mode='once' главнее agent.logic='longlive' | tm=once
+[4] обратная совместимость: пустой конфиг -> longlive
+  PASS пустой cfg -> 'longlive' | tm=longlive
+  PASS пустой cfg -> LongLive стартует (как раньше) | started=1
+PASS=8 FAIL=2
+
+---STDERR---
+
+
+CMD: v05_dev\test_settings_v2.py
+RC=1
+[1] чтение tolerant-конфига + маска секретов
+  PASS конфиг с комментариями прочитан
+  PASS токен замаскирован (не виден целиком)
+  PASS token_set=True
+  PASS пароль интеграции замаскирован
+  PASS password_set=True без значения
+  PASS pending-инструмент показан как НЕ активированный
+  PASS tools_hidden посчитан (были скрыты 3 из 6)
+  PASS workdirs прочитаны
+  PASS dirty пусто до правок
+[2] валидация (ошибки ДО записи)
+  PASS относительный путь отклонён
+  PASS несуществующий каталог отклонён
+  PASS пустой список каталогов отклонён
+  PASS короткий токен отклонён
+  PASS токен с пробелом отклонён
+  PASS не-HTTP api_url отклонён
+  PASS http:// для внешнего API отклонён
+  PASS неизвестная модель отклонена
+  PASS неизвестный слот модели отклонён
+  PASS неизвестный уровень отклонён
+  PASS basic+3 воркера отклонён
+  PASS mid+3 воркера принят (0.9.6, потолок 4)
+  PASS mid+5 воркеров отклонён (0.9.6)
+  PASS high+5 воркеров отклонён
+  FAIL одинаковая вторая модель отклонена исключение не выброшено
+  PASS неизвестная интеграция отклонена
+  PASS плохой URL интеграции отклонён
+  PASS пустой список инструментов отклонён
+  PASS несуществующий инструмент отклонён
+  PASS max_steps=0 отклонён
+  PASS отрицательный бюджет отклонён
+  PASS путь к БД в несуществующем каталоге отклонён
+[3] config.json НЕ меняется до save()
+  PASS файл не тронут (черновик в памяти)
+  PASS dirty populated
+  PASS effective() учитывает черновик
+  PASS UI-вид: новый токен замаскирован
+  PASS confluence user обновлён, password не трогаем
+  PASS jira password обновлён по непустому вводу
+  PASS п.7: levels.mid сохранён в черновик
+  PASS tools_hidden теперь 1 (sleep_watch разрешён, rag_search скрыт)
+[4] save(): атомарно, с бэкапом, сохраняет неизвестные ключи
+  PASS save вернул saved=True
+  PASS валидный JSON после save
+  PASS НЕИЗВЕСТНЫЙ ключ сохранён (custom_vendor_key)
+  PASS бэкап создан
+  PASS комментарий сохранён ТОЛЬКО внутри значений (https://), не как комментарий
+  PASS _meta отметка о правке
+  PASS overrides очищены после save
+  PASS повторный save = нет изменений
+  PASS секрет НЕ записан в открытом виде в лог-поле (только в конфиг)
+[5] discard + ремонт битого конфига
+  PASS discard очищает черновик
+  PASS битый конфиг читается tolerant-парсером
+  PASS мусорный конфиг: конструктор жив
+  PASS repair НЕ выдумывает конфиг из мусора
+  PASS нечитаемый конфиг НЕ роняет конструктор (UI открывается)
+  PASS ошибка человекочитаемая (упомянут JSON)
+  PASS get_view работает даже на битом конфиге
+  PASS repair честно отказывается на мусоре
+  PASS незакрытая скобка: конструктор жив, broken_error выставлен
+  PASS незакрытая скобка починена
+  PASS починенный конфиг валиден и с workdirs
+[6] sqlite_path: принимает только читаемую базу
+  PASS валидный sqlite принят
+  PASS поддельная .db отклонена
+[7] apply_payload: единая точка входа + атомарность
+  PASS apply_payload применил 4 раздела
+  PASS в черновике ровно эти ключи
+  PASS файл не тронут до save
+  PASS плохая секция отклонена
+  PASS ОТКАТ: черновик не изменился (нет полу-применённых настроек)
+  PASS токен не просочился в overrides
+  PASS пустой payload отклонён
+  PASS нераспознанный раздел отклонён
+  PASS тот же токен = skipped, а не ошибка
+  PASS черновик не вырос (лишняя правка не появилась)
+  PASS config.json по-прежнему не тронут
+
+RESULT: PASS=71 FAIL=1
+
+---STDERR---
+
+
+CMD: v05_dev\test_optional_workers_limits.py
+RC=0
+== test_optional_workers_limits: repo=E:\df_agents\shared\artifacts\5ed01204_0917_work
+[1] воркеры — опция (GO Q1)
+  PASS workers_off_count_0
+  PASS workers_off_kept_as_configured | 2
+  PASS workers_off_no_parallel
+  PASS workers_off_enabled_flag
+  PASS workers_on_two_workers | {"mode": "mid", "agents": ["qwen3.8-27b-df"], "agents_count": 1, "quality_model": "kimi-k2", "roles": {"agent_
+  PASS workers_on_parallel
+  PASS workers_on_roles_have_workers | {'agent_1': 'executor', 'agent_2': 'quality-check', 'worker_1': 'worker', 'worker_2': 'worker'}
+  PASS legacy_workers_count_implies_on | 2
+  PASS legacy_workers_enabled_true
+  PASS workers_off_skips_validation
+  PASS workers_on_validates_names
+[2] лимиты — доп. опция, по умолчанию ВЫКЛ (GO Q3)
+  PASS limits_default_off
+  PASS view_has_limits_enabled | {"max_steps": 20, "max_tokens": 4096, "max_cost_rub": 50, "max_minutes": null, "readonly_mode": false, "limits_enabled":
+  PASS no_budget_warning_when_limits_off | []
+  PASS limits_on_after_checkbox
+  PASS limits_on_warns_about_unset_limit | ['режим mid: лимит max_minutes не задан']
+  PASS limits_on_no_false_cost_warning | ['режим mid: лимит max_minutes не задан']
+  PASS payload_limits_enabled_off | {"changed": ["limits_enabled", "limits"], "skipped": [], "recognized": ["limits_enabled", "limits"]}
+  PASS payload_limits_enabled_on
+[3] метки моделей [vision]/[не для агента] (GO Q1 B/C)
+  PASS tag_vision
+  PASS tag_embed_no_agent | ['no_agent']
+  PASS tag_plain_llm_empty
+  PASS view_model_tags_present | {"qwen3.8-27b-df": [], "kimi-k2": [], "deepseek-v3": [], "llama-3.3-70b": [], "bge-m3": ["no_agent"], "qwen-vl-max": ["vision"]}
+[4] конфиг агента: limits_enabled (старые конфиги = выкл)
+  PASS legacy_limits_off | нет поля или True — старая сборка включит лимиты молча
+  PASS limits_on_from_config
+[5] UI: чекбоксы и подписи (агрегация по исходнику)
+  PASS html_workers_on_checkbox
+  PASS html_limits_on_checkbox
+  PASS html_mid_label_fixed | подписка mid обязана отражать GO Q1 (1 агент + 2 модели)
+  PASS js_payload_workers_on
+  PASS js_payload_limits_enabled
+  PASS js_renders_model_tags
+== test_optional_workers_limits: PASS=31 FAIL=0
+
+---STDERR---
+
+
+CMD: v05_dev\test_modes_s7_v2.py
+RC=0
+[1] дефолт и view на пустых слотах (UI не должен падать)
+  PASS секция modes есть в get_view
+  PASS дефолтный режим basic (экономия, Q1)
+  PASS default=basic объявлен
+  PASS пустые слоты: get_view не падает, plan_error строкой
+  PASS не настроен = НЕ ошибка экрана (configured=False + hint)
+  PASS базовый пустой режим: план пуст (угадывание модели запрещено), экран не падает
+  PASS mid без второй модели = понятная ошибка, не KeyError
+  PASS лимиты режимов отданы UI (3 режима)
+  PASS limits содержат agents_count и slot_labels
+  PASS алиас medium описан
+  PASS файл конфига не тронут до save()
+[2] basic: один агент, воркеров нет
+  PASS plan.mode=basic
+  PASS 1 агент, 0 воркеров, оркестратора нет
+  PASS параллельности нет
+  PASS в basic предупреждений про бюджет нет
+  PASS basic: второй агент отклонён (макс 1)
+[3] medium = алиас mid: ОДИН агент + ВТОРАЯ модель проверки качества
+  PASS medium нормализован в mid (канон схемы/очереди)
+  PASS 1 исполнитель + quality_model + 2 воркера, parallel=True
+  PASS роли слотов различимы UI (executor vs quality-check)
+  PASS лимиты выключены (default) — warnings пусты
+  PASS лимиты включены — warning о незаданном бюджете вернулся
+  PASS 0.9.7.1 R4: одинаковые модели в 2 слотах mid ПРИНЯТЫ
+  PASS 0.9.6 матрица: mid 3 воркера ПРИНЯТЫ (макс 4)
+  PASS mid: 5 воркеров отклонены (макс 4)
+  PASS после set_modes черновик цел (workers записан по 0.9.6-матрице)
+[4] high: 3 агента + 4 воркера + обязательный оркестратор
+  PASS high без orchestrator отклонён
+  PASS high валиден: 3 агента, 4 воркера, оркестратор
+  PASS ОДИН LLM-эндпоинт на все слоты (Q2)
+  PASS транспорт = aihive из настроек, а не хардкод
+  PASS ТОКЕН не попадает в план/view (нет секрета в UI-структурах)
+  PASS переключение режима: modes.active=high
+[5] честные отказы и «пустое = не менять»
+  PASS неизвестный режим отклонён
+  PASS модели нет в каталоге -> отказ
+  PASS неизвестный слот отклонён
+  PASS отрицательные workers отклонены
+  PASS пустое значение слота = НЕ менять
+[5b] РЕГРЕСС на дефекты, найденные этим тестом (не вернуть бы!)
+  PASS D1: явно выбранный agent_1 НЕ затёрт chat_model
+  PASS D1/R4: дубль модели в двух слотах ПРИНЯТ
+  PASS D1/R4: никто не препятствует одной модели на разных ролях
+  PASS D2: вызов с ошибкой отклонён
+  PASS D2: ранее валидные слоты НЕ удалены ошибочным вызовом
+  PASS D2: modes.active сохранён (не схлопнулся в None)
+[5c] экран обязан открыться при мусорном значении режима в конфиге
+  PASS левый режим в конфиге: get_view жив, причина показана текстом
+  PASS левый режим НЕ молча подменён (active показан как есть, лечим осознанно)
+  PASS view по алиасу: активный режим = mid (одна шкала с очередью)
+[6] автозаполнение agent_1 из chat_model (не выдумываем модель)
+  PASS agent_1 взят из текущей chat_model
+[7] apply_payload: modes одной пачкой + атомарность
+  PASS секция modes распознана через slot_* (формат спека bravo)
+  PASS slot_* нормализован в канон agent_*/orchestrator
+  PASS битая секция modes = вся пачка отклонена
+  PASS после отката пачки api_url НЕ применён
+[8] save(): modes уходит в config.json, чужие ключи живы
+  PASS modes записан в config.json
+  PASS слоты записаны канонично
+  PASS неизвестный ключ пользователя сохранён
+  PASS токен в файле не испорчен
+[9] перечтение с диска: конфиг с modes читается (round-trip)
+  PASS после перезагрузки режим basic
+  PASS plan собирается из записанных слотов
+  PASS режим совместим с CHECK(level) очереди
+
+RESULT: PASS=57 FAIL=0
+
+---STDERR---

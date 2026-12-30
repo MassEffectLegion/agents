@@ -28,7 +28,7 @@ tmp = tempfile.mkdtemp(prefix="kg_modes_")
 wd = os.path.join(tmp, "work"); os.makedirs(wd)
 cfgp = os.path.join(tmp, "config.json")
 MODELS = ["qwen3.8-27b-df", "kimi-k2", "deepseek-v3", "llama-3.3-70b"]
-raw = {"api_url": "https://api.example.com/v1", "token": "sk-secret-9999",
+raw = {"api_url": "https://api.aihive.dfcloud.ru/v1", "token": "sk-secret-9999",
        "chat_model": "qwen3.8-27b-df",
        "agent": {"workdirs": [wd], "max_steps": 20},
        "custom_vendor_key": "keep-me"}
@@ -131,7 +131,7 @@ check("high валиден: 3 агента, 4 воркера, оркестрат
       and r["plan"]["orchestrator"] == "llama-3.3-70b", json.dumps(r["plan"], ensure_ascii=False))
 check("ОДИН LLM-эндпоинт на все слоты (Q2)", r["plan"]["llm_endpoints"] == 1)
 check("транспорт = aihive из настроек, а не хардкод",
-      r["plan"]["api_url"] == "https://api.example.com/v1" and r["plan"]["token_set"] is True)
+      r["plan"]["api_url"] == "https://api.aihive.dfcloud.ru/v1" and r["plan"]["token_set"] is True)
 check("ТОКЕН не попадает в план/view (нет секрета в UI-структурах)",
       "sk-secret-9999" not in json.dumps(r, ensure_ascii=False)
       and "sk-secret-9999" not in json.dumps(svc.get_view(), ensure_ascii=False))

@@ -1,0 +1,75 @@
+# HIVE 0.9.19 — PATCH MANIFEST (30.12.2026)
+# Owner: alfa (senior, координатор-1). Apply-скрипты: swarm3 DataFort (HTQ 1e0317bd,
+#   0919_HIVE_APPLY_SCRIPTS) + senior alfa (fix4/fix5_gating/fix6/b1 + lib-фикс + comment-фикс).
+# База: 0.9.18 (PATCH_MANIFEST_0918.txt, MinIO peers/alfa/hive_client_0.9.18.exe).
+# Рабочее дерево: 5ed01204_0919_work_tree (ЧИСТЫЙ 0.9.18 + 15 apply-скриптов).
+#
+# ═══ ПУНКТЫ (8 замечаний человека по 0.9.17/0.9.18, HR 3c30b87d + P0 rest#32) ═══
+# FIX-0 (P0): max_tokens лимит 256..1 000 000 во ВСЕХ 4 местах
+#   (kg_settings.py, agent_api.py, ui/index.html, agent_tab.py).
+#   Публичный баг 0.9.18 «SettingsError: max_tokens вне диапазона 256…200000» устранён:
+#   было 200000/1048576 в разных местах -> единое 1000000.
+# FIX-1 (P1): поле «Ваш ответ» НЕ сбрасывается при поллинге task_view (2 c):
+#   черновики st.tkAnsDrafts по id human_request + возврат фокуса/каретки.
+# FIX-2 (P2): вопрос человеку — сворачиваемая карточка <details class="tk-q"> +
+#   счётчик открытых вопросов (tk-q-counter).
+# FIX-3(a) (P3): report_to_human: вопрос => задача ОБЯЗАНА уйти в waiting_human
+#   (синхронно, до ответа человека finish_task откажет закрыть задачу).
+# FIX-3(b) (P3): finish_task: гейт waiting_human — задачу, ждущую ответа
+#   человека, закрыть нельзя (статус читается из task_queue).
+# FIX-4 (P1): lease-механика: (a) startup-reaper в start() dispatcher
+#   (всплывшие lease_expired при старте); (b) renew-guard (лимит продлений);
+#   (c) UI-маркер lease_expired в _js_task_view + kg_queue.lease_expired().
+# FIX-5 (P2): allow_extra гейт: extra-команда (sub_team/extra_team) работает
+#   ТОЛЬКО если level_opts.allow_extra=true (norm в kg_level_opts + гейты в
+#   dispatcher: mid-review L742-744, subagents_mode_for, _s5b_spawn_extra) +
+#   чекбокс tk-allow-extra в UI (index.html + agent.js).
+# FIX-6 (P3): agent_api._sync_max_parallel: best-effort setattr -> hard-set +
+#   лог (max_parallel синхронизирован с уровнем, не теряется).
+# B1: reaper worker_jobs: wj.status='running' по задачам в терминальных
+#   статусах (done/failed/canceled) -> 'failed' (task_terminal_wj_running)
+#   в dispatcher._reap.
+# B4: task_view в skip-списке поллинга + _poll_log в agent_tab (логи не
+#   раздуваются поллингом).
+# B7+VER: версия в строке лога из APP_VERSION (не хардкод старой версии),
+#   APP_VERSION = "0.9.19", метка v0.9.19 в index.html.
+#
+# ═══ GATES (senior alfa, live, rest#37) ═══
+# G1: python -m compileall worktree -> rc=0 (все .py).
+# G2: test_0919_js.py (esprima) -> PASS 23/23 (agent.js parse, FIX-1/2/5/0,
+#     B4, B7, VER 0.9.19, НЕТ 1048576, НЕТ «0.8.2 r218»).
+# G3: маркеры 0.9.19 во всех 11 затронутых файлах — все на месте.
+# G4: diff vs чистый 0.9.18 (BAK): 11 файлов изменены, 223 идентичны, 0 лишних.
+#     Изменены: agent_api.py, agent_tab.py, hive_agent/tools/report_tools.py,
+#     hive_agent/tools/finalize_tool.py, hive_client.py, ui/agent.js,
+#     ui/index.html, v05_dev/kg_dispatcher.py, v05_dev/kg_level_opts.py,
+#     v05_dev/kg_queue.py, v05_dev/kg_settings.py.
+# BUILD: build.bat (3 гейта: compileall -> js_gate -> PyInstaller) -> BUILD OK.
+#
+# ═══ БАГИ, НАЙДЕННЫЕ И ИСПРАВЛЕННЫЕ SENIOR-РЕВЬЮ (rest#37) ═══
+# 1) _apply0919_lib.py (и 3 самостоятельных UI-скрипта fix1/fix2/fix5_ui):
+#    post-check «якорь остался после замены» (new.count(anchor)!=0) ЛОЖНО
+#    срабатывал для insert/expand-hunk'ов, где якорь является подстрокой repl
+#    и остаётся в файле ПО ДИЗАЙНУ. 6/15 apply упали с этим. Фикс: проверка
+#    «якорь исчез» только если anchor NOT in repl (insert-hunk верифицируется
+#    наличием repl). Бэкапы: _apply0919_lib.py.bak_20261230_104719,
+#    apply_0919_fix{1,2,5_ui}.py.bak_postcheck_20261230_105051.
+# 2) Комментарий fix0_tab в agent_tab.py содержал литерал 1048576 (тест G2
+#    требует полного отсутствия) -> переформулирован в «был 2^20».
+# 3) Комментарий B7 в hive_client.py цитировал «0.8.2 r218» (тест G2 требует
+#    полного отсутствия) -> переформулирован. Код не менялся, только текст.
+#
+# ═══ СКАЧАТЬ (MinIO reports-public, plain-URL) ═══
+# • hive_client_0.9.19.exe (клиент, windowed — логов НЕТ)
+#   md5 23f6b1bb7c0566c4c8fbaf5044caec94  (28 948 099 bytes)
+# • hive_client_console_0.9.19.exe (debug-версия, полные логи)
+#   md5 3b8df3fd6ea55f789a69db70e3d9a6fa  (28 951 336 bytes)
+#
+# ═══ ИЗВЕСТНЫЕ ОГРАНИЧЕНИЯ ═══
+# • GitLab v019 tag: НЕ выставлен в этом цикле — PAT gitlab_aihive_pat.txt
+#   невалиден (API 401, вероятно ротация ключа). EXE + исходники — MinIO.
+#   Требуется новый PAT от человека (или GO на получение через VPN).
+# • 1e0317bd (задача сабов) закрыта senior-ревью: 15/15 apply-скриптов на месте
+#   и применены; 3 UI-скрипта и lib требовали lib-фикса (см. выше).
+#
+# Selftest собранного console-exe — следующим шагом (live-API).

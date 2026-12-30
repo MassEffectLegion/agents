@@ -248,6 +248,17 @@ class McpConfig:
         servers_raw = raw.get("servers", [])
         if servers_raw is None:
             servers_raw = []
+        # 0.9.18 P-MCP: app_settings (key-value, dotted-пути) хранит серверы
+        # ОБЪЕКТОМ {name: {...}}, config.json — МАССИВОМ. Принимаем оба вида:
+        # объект -> массив, имя берётся из ключа, если не задано в теле.
+        if isinstance(servers_raw, dict):
+            _conv = []
+            for _nm, _body in servers_raw.items():
+                if isinstance(_body, dict):
+                    _it = dict(_body)
+                    _it.setdefault("name", _nm)
+                    _conv.append(_it)
+            servers_raw = _conv
         if not isinstance(servers_raw, list):
             cfg.invalid = True
             cfg.warnings.append("mcp.servers не массив — секция игнорируется целиком")

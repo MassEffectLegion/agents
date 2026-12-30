@@ -20,7 +20,7 @@ def _api_url(ctx):
     url = ctx["cfg"].db_api_url
     if not url:
         return None, err("конфиг не задан: db_api — укажите db_api_url в config.json "
-                         "(например http://127.0.0.1:8888)")
+                         "(например http://192.0.2.88:8888)")
     return url.rstrip("/"), None
 
 

@@ -37,7 +37,7 @@ CRED_MAP = {
     "jira": {
         "ui": "вкладка «Интеграции» → блок Jira",
         "fields": {
-            "base_url": ("не секрет", "корень системы, например https://pm.example.com"),
+            "base_url": ("не секрет", "корень системы, например https://pm.datafort.ru"),
             "token": ("секрет", "Bearer-токен или PAT"),
             "username": ("не секрет", "логин, если вход по логину/паролю"),
             "password": ("секрет", "пароль SSO (если Basic)"),
@@ -58,7 +58,7 @@ CRED_MAP = {
     "confluence": {
         "ui": "вкладка «Интеграции» → блок Confluence",
         "fields": {
-            "base_url": ("не секрет", "корень, например https://confluence.example.com"),
+            "base_url": ("не секрет", "корень, например https://confluence.datafort.ru"),
             "token": ("секрет", "PAT Confluence (токен Jira НЕ подходит)"),
             "username": ("не секрет", "логин SSO (если username+password)"),
             "password": ("секрет", "пароль SSO"),

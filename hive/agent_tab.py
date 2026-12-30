@@ -234,12 +234,49 @@ class AgentService:
                 except Exception:
                     _qon = False
                 if _qon:
-                    self._get_dispatcher(_cfg)     # ленивый синглтон: Queue+Store+start
+                    _disp, _dmsg = self._get_dispatcher(_cfg)  # ленивый синглтон: Queue+Store+start
+                    # 0.9.16 P0-1: ЧЕСТНЫЙ лог — FAILED с причиной, а не всегда 'up'.
                     try:
-                        self.svc.log("engine autostart: dispatcher up (level=%s)"
-                                     % _m2_level_of(_cfg, _cfg))
+                        if _disp is None:
+                            self.svc.log("engine autostart FAILED: %s" % (_dmsg or "неизвестная причина"))
+                        else:
+                            self.svc.log("engine autostart: dispatcher up (level=%s)"
+                                         % _m2_level_of(_cfg, _cfg))
                     except Exception:
                         pass
+                    # 0.9.16 P0-4 (P7): longlive-супервизор — вечный цикл агента
+                    # (heartbeat/checkpoint/claim-тик/дренаж human_request). R4:
+                    # daemon-поток, stop_ev, guard двойного старта внутри start().
+                    try:
+                        # 0.9.17 P7 (БАГ): UI пишет agent.logic / level_opts.logic,
+                        # а читался только agent.task_mode (дефолт "longlive") ->
+                        # longlive-супервизор стартовал ВСЕГДА. Канон = task_mode
+                        # (config.py:52); fallback — level_opts.logic из того же cfg.
+                        _cfg_p7 = dict(self.svc.cfg or {})
+                        _agent_p7 = _cfg_p7.get("agent") or {}
+                        _lopts_p7 = _cfg_p7.get("level_opts") or {}
+                        _tm = (_agent_p7.get("task_mode")
+                               or _lopts_p7.get("logic")
+                               or "longlive")
+                        if str(_tm).strip().lower() == "longlive":
+                            from hive_agent.longlive import LongLive as _LL16
+                            if getattr(self, "_longlive", None) is None:
+                                _ll_store = self._store
+                                if _ll_store is None:
+                                    _ll_store = Store(_v05_db_path(self))
+                                _ll_queue = _m1_make_queue(dict(self.svc.cfg or {}))
+                                self._longlive = _LL16(self, dict(self.svc.cfg or {}),
+                                                       _ll_store, _ll_queue, dispatcher=_disp)
+                                if self._longlive.start():
+                                    try:
+                                        self.svc.log("longlive supervisor: started (task_mode=longlive)")
+                                    except Exception:
+                                        pass
+                    except Exception as _ll_e:
+                        try:
+                            self.svc.log("longlive supervisor FAILED: %s: %s" % (type(_ll_e).__name__, _ll_e))
+                        except Exception:
+                            pass
         except Exception as _e:
             try:
                 _db_p_g27 = None
@@ -653,6 +690,13 @@ class AgentService:
             # задача бралась, сессия = error, а task_queue получала 'done'.
             from hive_agent.config import AgentConfig as _AC30
             _cfg30 = _AC30.from_dict(dict(self.svc.cfg or {}))
+            # 0.9.14 п.А: human_prompt для задач из очереди (диспетчер).
+            # Без этого cfg.human_prompt = None -> await_human -> no_human_channel.
+            # self.human_prompt = блокирующий провайдер AgentService (v0.3.7):
+            # put human_prompt_required в self.events -> UI рендерит карточку
+            # -> human_answer(hid, value) -> ответ возвращается агенту.
+            _cfg30.human_prompt = self.human_prompt
+            _cfg30.cred_write = getattr(self, "cred_write", None)
             disp = kg_dispatcher.Dispatcher(
                 queue=queue_obj, store=store,
                 cfg=_cfg30,
@@ -894,6 +938,13 @@ class AgentService:
                                    % (task_id, type(e).__name__, e)}
             return {"ok": ok, "canceled": ([task_id] if ok else []),
                     "task_id": task_id}
+        # 0.9.16 P0-4c: longlive-супервизор останавливается ПЕРВЫМ (R4: stop_ev + join).
+        _ll16 = getattr(self, "_longlive", None)
+        if _ll16 is not None:
+            try:
+                _ll16.stop(timeout=3.0)
+            except Exception:
+                pass
         self.stop_ev.set()
         with self._lock:
             for rec in self._pending.values():
@@ -1237,7 +1288,10 @@ def _js_agent_settings_save(self, payload=None):
     # v0.4.4 (646a286d): max_steps 60 -> 300 (просьба человека); добавлен
     # max_context_tokens — бюджет контекста задачи (был nonexistent: история росла
     # неограниченно). Диапазон 16k..2M токенов, по умолчанию 450 000.
-    for key, lo, hi in (("max_steps", 1, 300), ("max_tokens", 256, 262144),
+    # 0.9.19 FIX-0 (SPEC §0, P0): max_tokens лимит -> 1000000 (был 2^20). Единое
+    # значение во ВСЕХ 4 местах (kg_settings.py, agent_api.py, ui/index.html,
+    # agent_tab.py) — стык FIX-0 (coord 1e0317bd).
+    for key, lo, hi in (("max_steps", 1, 300), ("max_tokens", 256, 1000000),
                         ("max_context_tokens", 16384, 2000000),
                         ("rag_top_k", 1, 20)):
         if payload.get(key) is not None and str(payload.get(key)).strip() != "":
@@ -1324,7 +1378,7 @@ def _js_agent_settings(self):
         "model": agent.get("model") or cfg.get("chat_model", ""),
         "workdirs": agent.get("workdirs") or [],
         "max_steps": int(agent.get("max_steps", 20)),
-        "max_tokens": int(agent.get("max_tokens", 4096)),
+        "max_tokens": int(agent.get("max_tokens", 500000)),
         "rag_enabled": bool(agent.get("rag_enabled", True)),
         "rag_top_k": int(agent.get("rag_top_k", 5)),
         "rerank": bool(agent.get("rerank_enabled", False)),
@@ -1953,6 +2007,19 @@ def _js_settings_view(self):
     try:
         svc = _v05_settings_svc(self)
         v = svc.get_view()
+        # 0.9.17 P6-бэк: sk.dir — путь к КАТАЛОГУ навыка (контракт UI ЦИКЛ-3 §1.3).
+        # Навык-каталог (skills/<name>/SKILL.md) -> dir; legacy yaml -> каталог файла.
+        try:
+            from hive_agent import skills as _sk_p6
+            _sk_dirs = {}
+            for _s in (_sk_p6.list_skills(_p6_skills_hint(self)) or []):
+                if isinstance(_s, dict) and _s.get("name"):
+                    _sk_dirs[_s["name"]] = _s.get("dir") or ""
+            for _row in (v.get("skills") or []):
+                if isinstance(_row, dict) and not _row.get("dir"):
+                    _row["dir"] = _sk_dirs.get(_row.get("name"), "")
+        except Exception:  # noqa: BLE001 — каталог навыков не должен ломать экран
+            pass
         v["models"]["available"] = _v05_models(self)
         v["models_cache_ok"] = bool(_v05_models(self))
         return {"ok": True, "view": v}
@@ -1984,19 +2051,166 @@ def _js_settings_apply(self, payload=None):
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
 
+# 0.9.14 п.1 (HR 2ad4c479 «настройки применяются не сразу, а после перезапуска»):
+# ключи config.json, которые текущий процесс уже «съел» при старте (ApiClient,
+# AgentConfig, kg-сервисы, engine, MCP-мост) — после их изменения работает старое
+# значение до перезапуска. UI покажет баннер + кнопку «Перезапустить сейчас».
+RESTART_KEYS = (
+    "token", "api_url", "chat_model", "vision_model", "gen_model",
+    "workdirs", "agent.workdirs", "agent.max_context_tokens", "agent.sqlite_self_access",
+    "agent.sqlite_allow", "agent.tools_allowed", "agent.skill",
+    "http", "http.allow_all_hosts", "http.allowed_hosts", "http.allow_loopback",
+    "http.timeout", "http.max_response_bytes", "engine", "mcp", "mcp.servers",
+    "db.path", "db.sub_path", "db.extra_path", "agent.sub_db_path",
+    "rag_enabled", "rag_top_k", "api_base",
+)
+
+
+def _restart_required_keys(keys) -> list:
+    """Из сохранённых ключей config.json выбрать те, что требуют перезапуска."""
+    out = []
+    for k in keys or []:
+        if k in RESTART_KEYS:
+            out.append(k)
+            continue
+        for rk in RESTART_KEYS:
+            # префикс: http.xxx / agent.xxx / mcp.xxx — любое вложение секции
+            if k.startswith(rk + "."):
+                out.append(k)
+                break
+    seen = set()
+    uniq = []
+    for k in out:
+        if k not in seen:
+            seen.add(k)
+            uniq.append(k)
+    return uniq
+
+
 def _js_settings_save(self):
-    """ЯВНОЕ сохранение черновика в config.json (атомарно, config.json.bak_<ts>)."""
+    """ЯВНОЕ сохранение черновика в config.json (атомарно, config.json.bak_<ts>).
+    0.9.14 п.1: ответ += restart_required — какие из сохранённых ключей потребуют
+    перезапуска приложения (UI покажет баннер)."""
     try:
         svc = _v05_settings_svc(self)
         res = svc.save()
         self.svc.cfg = dict(svc.cfg or {})
         _v05_cache(self).pop("settings", None)   # перечитать view со свежего файла
         self.svc.log("settings save: %s" % (res.get("keys") or res.get("reason", "")))
+        # 0.9.17 P1-остаток (senior alfa rest#20): БД app_settings — источник правды
+        # (load_config -> settings_store.effective_config). svc.save() выше пишет только
+        # config.json (disk) -> без этой синхронизации правки из UI не попали бы в БД
+        # и hot-reload/рестарт видели бы старые значения. best-effort: ошибка БД не
+        # роняет save (config.json уже сохранён — прежнее поведение).
+        # 0.9.18 P-CFG-DUMP (b): DUMP выключён — app_settings есть источник правды,
+        # а config.json = резервная копия, которую человек делает ЯВНО кнопкой
+        # «Сохранить резервную копию» (save_backup). Защищённое зеркало на месте
+        # поддерживает ханк #2 (_cfg_protect_dump) — см. RISK-1 в FINAL.md.
+        if res.get("saved"):
+            try:
+                from hive_agent import settings_store as _ss917
+                _db917 = ""
+                try:
+                    _ac917 = AgentConfig.from_dict(
+                        dict(svc.cfg or {}, api_base=(svc.cfg or {}).get("api_url"),
+                             api_token=(svc.cfg or {}).get("token", "")))
+                    _db917 = str(self._db_path(_ac917) or "")
+                except Exception:
+                    _db917 = ""
+                _r917 = _ss917.save_config_dict(str(res.get("config_path") or ""),
+                                                dict(svc.cfg or {}), _db917 or None,
+                                                dump=False)
+                self.svc.log("settings save -> app_settings: ok=%s written=%s deleted=%s %s"
+                             % (_r917.get("ok"), _r917.get("written"), _r917.get("deleted"),
+                                _r917.get("error") or ""))
+            except Exception as _e917:  # noqa: BLE001
+                self.svc.log("settings save -> app_settings: SKIP %s: %s"
+                             % (type(_e917).__name__, _e917))
+        # 0.9.18 P-CFG-DUMP (b): dump=False -> kg_settings.save() оставил в
+        # config.json ОТКРЫТЫЕ пароли; пересобираем его защищённым зеркалом из
+        # app_settings (DPAPI теми же хелперами settings_store, БД НЕ трогаем).
+        try:
+            _bp = _cfg_protect_dump(str(res.get("config_path") or ""))
+            self.svc.log("cfg mirror: ok=%s protected=%s %s"
+                         % (_bp.get("ok"), _bp.get("protected"), _bp.get("error") or ""))
+        except Exception as _be:  # noqa: BLE001
+            try:
+                self.svc.log("cfg mirror: SKIP %s: %s" % (type(_be).__name__, _be))
+            except Exception:  # noqa: BLE001
+                pass
         return {"ok": True, "saved": bool(res.get("saved")),
                 "keys": res.get("keys", []), "reason": res.get("reason", ""),
-                "config_path": res.get("config_path", "")}
+                "config_path": res.get("config_path", ""),
+                "restart_required": _restart_required_keys(res.get("keys"))}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+def _js_app_restart(self):
+    """0.9.14 п.1: перезапуск приложения (кнопка «Перезапустить сейчас»).
+
+    Безопасно: (1) WAL-checkpoint служебных sqlite (hive.db + суб/extra-БД) —
+    данные не теряются; (2) новый процесс запускается DETACHED (отключён от
+    текущего); (3) текущий процесс уходит os._exit(0).
+    В exe: sys.executable = hive_client.exe, sys.argv[1:] = аргументы запуска.
+    """
+    import subprocess
+    try:
+        # (1) WAL-checkpoint служебных БД (тихо: файла нет = ок; ошибок не бросаем)
+        try:
+            import sqlite3
+            raw = dict(self.svc.cfg or {})
+            agent_sec = dict(raw.get("agent") or {})
+            acfg = AgentConfig.from_dict(
+                dict(raw, api_base=raw.get("api_url"), api_token=raw.get("token", "")),
+                model="", workdirs=list(agent_sec.get("workdirs") or []))
+            main_p = str(self._db_path(acfg) or "")
+            cands = [main_p] if main_p else []
+            for rel in (acfg.sub_db_path, acfg.extra_db_path):
+                if not rel:
+                    continue
+                pth = rel if os.path.isabs(str(rel)) else os.path.join(
+                    os.path.dirname(main_p) or ".", str(rel))
+                if pth not in cands:
+                    cands.append(pth)
+            for pth in cands:
+                if not pth or not os.path.exists(pth):
+                    continue
+                try:
+                    con = sqlite3.connect(pth, timeout=3)
+                    try:
+                        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    finally:
+                        con.close()
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception:  # noqa: BLE001
+            pass
+        # (2) detached-запуск нового процесса с теми же аргументами
+        args = [sys.executable] + list(sys.argv[1:])
+        # 0.9.16 P1-FIX-1: ПЕРЕДАТЬ ЧИСТЫЙ env — без _PYI_* (висячий _MEIPASS).
+        # Родительский бутлоадер onefile удаляет _MEI… после os._exit(0); ребёнок с
+        # _PYI_APPLICATION_HOME_DIR переиспользует удалённый каталог -> Store() падает
+        # FileNotFoundError на schema.sql (root cause P1, live-тест 0.9.15.1).
+        _env16 = {k: v for k, v in os.environ.items() if not k.startswith("_PYI_")}
+        DETACHED_PROCESS = 0x00000008
+        CREATE_NO_WINDOW = 0x08000000
+        try:
+            subprocess.Popen(args, creationflags=DETACHED_PROCESS | CREATE_NO_WINDOW,
+                             close_fds=True, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             cwd=os.getcwd(), env=_env16)
+        except OSError:
+            # fallback без creationflags (консольный запуск / не-Windows)
+            subprocess.Popen(args, close_fds=True, env=_env16)
+        try:
+            self.svc.log("app_restart: новый процесс запущен, текущий завершается")
+        except Exception:  # noqa: BLE001
+            pass
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "app_restart: %s: %s" % (type(e).__name__, e)}
+    # (3) текущий процесс уходит (без finally-хуков — чистый exit)
+    os._exit(0)
 
 
 def _js_settings_repair(self):
@@ -2286,7 +2500,12 @@ def _js_db_init(self, sqlite_path=None, sub_db_path=None, extra_db_path=None):  
                         result.get("extra_db", "-")))
         return result
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+        # 0.9.16 P1-FIX-3b: внятная подсказка (сборка 0.9.15.1: человек видел
+        # только FileNotFoundError без объяснения причины).
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e),
+                "hint": "БД недоступна по указанному пути. Проверьте путь в Настройках "
+                         "(db.path) и права на каталог; при ошибке после горячего "
+                         "перезапуска — запустите exe вручную (ярлык), а не кнопкой."}
 
 
 def _v05_queue(self):
@@ -2384,9 +2603,32 @@ def _js_engine_start(self):
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
 
+# 0.9.19 B4 (SPEC §8): ~95% hive.log = DEBUG-поллинг UI task_view (каждые 2 с).
+# Поллинг-вызовы больше НЕ пишутся в файл на DEBUG (hive_client.
+# _wrap_jsapi_logging: task_view в skip-наборе); вместо них — одна строка INFO
+# не чаще раза в 60 с: живость UI в логе видна, шум ушёл.
+_POLL_LOG_LAST = {}
+_POLL_LOG_EVERY = 60.0
+
+
+def _poll_log(self, name, extra=""):
+    """0.9.19 B4: троттлинг лога поллинг-методов (INFO не чаще 1/60 с)."""
+    try:
+        now = time.time()
+        if now - float(_POLL_LOG_LAST.get(name, 0.0)) < _POLL_LOG_EVERY:
+            return False
+        _POLL_LOG_LAST[name] = now
+        self.svc.log("UI %s: поллинг активен (DEBUG-строки подавлены, 0.9.19 B4)%s"
+                     % (name, (" " + str(extra)) if extra else ""), "INFO")
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _js_task_view(self):
     """Доска задач + вопросы человека + состояние сна — одним вызовом."""
     try:
+        _poll_log(self, "task_view")   # 0.9.19 B4: INFO не чаще 1/60 с
         q, store, _db = _v05_queue(self)
         sleep = {}
         if store is not None:
@@ -2407,6 +2649,7 @@ def _js_task_view(self):
         return {"ok": True, "board": _v061_board(q), "questions": q.pending_questions(),
                 "sleep": sleep, "levels": list(TASK_LEVELS),
                 "has_open_work": q.has_open_work(), "agent_running": running,
+                "lease_expired": q.lease_expired(),  # 0.9.19 FIX-4 (c): ⚠ UI
                 "store_err": _v05_cache(self).get("store_err", ""),
                 "engine": _engine_state(self)}   # 0.9.8 S3 (индикатор движка)
     except Exception as e:  # noqa: BLE001
@@ -2421,8 +2664,10 @@ def _js_task_create(self, payload=None):
         p = payload if isinstance(payload, dict) else {}
         title = str(p.get("title") or "").strip()
         prompt = str(p.get("prompt") or "").strip()
-        if not title or not prompt:
-            return {"ok": False, "error": "нужны название и текст задачи"}
+        # 0.9.14 п.7: название опционально — автогенерация в kg_queue.enqueue
+        # (первая строка prompt). Обязателен только текст задачи.
+        if not prompt:
+            return {"ok": False, "error": "нужен текст задачи"}
         level = _TASK_LEVEL_ALIAS.get(str(p.get("level") or "basic").strip().lower())
         if level is None:
             return {"ok": False, "error": "уровень должен быть одним из %s" % (list(TASK_LEVELS),)}
@@ -2468,7 +2713,9 @@ def _js_task_create(self, payload=None):
             pass
         tid = q.enqueue(title, prompt, level=level, priority=priority, scheduled_at=sched,
                         level_opts=opts, max_cost_rub=_num("max_cost_rub", True),
-                        max_minutes=_num("max_minutes"))
+                        max_minutes=_num("max_minutes"),
+                        # 0.9.17 P8-бэк: навык задачи (пусто = без навыка)
+                        skill=(str(p.get("skill") or "").strip() or None))
         # 0.9.12 B1 (22ab0636, ответ человека 61c923bf): level_opts.models пуст И
         # чат-модель в config не задана -> задача молча уйдёт на default. Контракт C2:
         # {ok:true, id, warning:"модель не выбрана — будет default"}.
@@ -2486,6 +2733,15 @@ def _js_task_create(self, payload=None):
         _b1_res = {"ok": True, "id": tid, "level": level, "priority": priority}
         if _b1_warn:
             _b1_res["warning"] = _b1_warn
+        # 0.9.16 P0-2: разбудить диспетчер — новая задача берётся БЕЗ ожидания
+        # тика (раньше задача ждала до 2 c и «зависала», если longlive не стоял).
+        try:
+            _ag2 = getattr(self.svc, "agent", None)
+            _d2 = getattr(_ag2, "_dispatcher", None) or getattr(_ag2, "_agent_dispatcher", None)
+            if _d2 is not None and hasattr(_d2, "_wake"):
+                _d2._wake.set()
+        except Exception:  # noqa: BLE001
+            pass
         return _b1_res
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
@@ -2544,6 +2800,26 @@ def _js_task_answer(self, request_id, answer):
             return {"ok": False, "error": "request_id должен быть числом"}
         if not q.answer_human(rid, text):
             return {"ok": False, "error": "вопрос уже закрыт или не найден"}
+        # 0.9.16 P9-FIX-1: доставить ответ в ЖИВОЙ цикл (in-memory await_human)
+        # + разбудить движок. P9 root cause: human_request был write-only —
+        # UI писал ответ, а цикл ждал только in-memory канал (или дрейфил до
+        # _drain_human_requests перед следующим LLM-шагом).
+        try:
+            _ag = getattr(self.svc, "agent", None)
+            for _rec in list(getattr(_ag, "_pending_human", {}).values()):
+                if _rec.get("state") == "waiting":
+                    _rec["value"] = text
+                    _rec["state"] = "answered"
+                    _rec["event"].set()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            _d = getattr(getattr(self.svc, "agent", None), "_dispatcher", None) \
+                or getattr(getattr(self.svc, "agent", None), "_agent_dispatcher", None)
+            if _d is not None and hasattr(_d, "_wake"):
+                _d._wake.set()
+        except Exception:  # noqa: BLE001
+            pass
         return {"ok": True, "request_id": rid}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
@@ -2557,6 +2833,24 @@ def _js_task_close(self, task_id, ok=True, note=""):
         decided = bool(ok)
         if not q.confirm_close(tid, decided_by="user", ok=decided, note=str(note or "")):
             return {"ok": False, "error": "задача не найдена"}
+        # 0.9.16 P9-FIX-3: решение человека (особенно ОТКЛОНЕНИЕ) должно разбудить
+        # движок + быть видимым в human_request — цикл продолжает работу/переспрашивает.
+        try:
+            _d = getattr(getattr(self.svc, "agent", None), "_dispatcher", None) \
+                or getattr(getattr(self.svc, "agent", None), "_agent_dispatcher", None)
+            if _d is not None and hasattr(_d, "_wake"):
+                _d._wake.set()
+        except Exception:  # noqa: BLE001
+            pass
+        if not decided:
+            try:
+                q.store.execute(
+                    "INSERT INTO human_request(task_id,status,quest,kind,created_at) "
+                    "VALUES(?,'answered','Решение отклонено человеком: ' || ?, 'info', "
+                    "strftime('%Y-%m-%dT%H:%M:%f+00:00','now'))",
+                    (tid, str(note or "")[:300]))
+            except Exception:  # noqa: BLE001 — reject-запись best-effort
+                pass
         return {"ok": True, "id": tid, "status": "done" if decided else "in_progress"}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
@@ -2569,7 +2863,35 @@ def _js_task_ask(self, task_id, question):
         text = str(question or "").strip()
         if not text:
             return {"ok": False, "error": "пустой вопрос"}
-        return {"ok": True, "request_id": q.ask_human(_v05_task_id(task_id), text)}
+        # 0.9.16 P9-FIX-2: НЕ задавать вопрос по уже закрытой задаче
+        # (live-тест 0.9.15.1: task_ask по done-задаче возвращал ok и создавал
+        # висячий вопрос — отклонение решения не работало).
+        _tid16 = _v05_task_id(task_id)
+        try:
+            _st16 = _store.query_one("SELECT status FROM task_queue WHERE id=?", (_tid16,))
+            if str(_st16 or "").strip().lower() in ("done", "failed", "canceled"):
+                return {"ok": False, "error": "задача %s уже закрыта (status=%s) — вопрос не задан" % (_tid16, _st16)}
+        except Exception:  # noqa: BLE001 — валидация best-effort
+            pass
+        _rid16 = q.ask_human(_tid16, text)
+        try:
+            _d = getattr(getattr(self.svc, "agent", None), "_dispatcher", None) \
+                or getattr(getattr(self.svc, "agent", None), "_agent_dispatcher", None)
+            if _d is not None and hasattr(_d, "_wake"):
+                _d._wake.set()
+        except Exception:  # noqa: BLE001
+            pass
+        return {"ok": True, "request_id": _rid16}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+def _js_task_inject(self, task_id, text):
+    """0.9.14 п.2 (HR 2ad4c479): дополнение/вопрос к ДЕЙСТВУЮЩЕЙ задаче —
+    сообщение в сессию работающего агента (Queue.inject). Ответ: ok/msg_id."""
+    try:
+        q, _store, _db = _v05_queue(self)
+        return q.inject(_v05_task_id(task_id), str(text or ""))
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
@@ -2721,8 +3043,10 @@ def _js_backlog_add(self, payload=None):
         p = payload if isinstance(payload, dict) else {}
         title = str(p.get("title") or "").strip()
         prompt = str(p.get("prompt") or "").strip()
-        if not title or not prompt:
-            return {"ok": False, "error": "нужны название и текст задачи"}
+        # 0.9.14 п.7: название опционально — автогенерация в kg_queue.enqueue
+        # (первая строка prompt). Обязателен только текст задачи.
+        if not prompt:
+            return {"ok": False, "error": "нужен текст задачи"}
         level = _TASK_LEVEL_ALIAS.get(str(p.get("level") or "basic").strip().lower())
         if level is None:
             return {"ok": False, "error": "уровень должен быть одним из %s" % (list(TASK_LEVELS),)}
@@ -2840,45 +3164,141 @@ def _kg094_skills_list(self):
 
 
 def _kg094_skill_set(self, name=""):
-    """Активация навыка без AgentService; персист agent.skill в config.json."""
+    """Активация навыка без AgentService; персист agent.skill в config.json.
+
+    0.9.14 П.9-Б (rest#18, alfa): три корня жалобы «Сделать активным не работает»:
+    (1) save_config(cfg) БЕЗ пути писал в config_path() по умолчанию, а не в
+    self.svc.cfg_path (все остальные сохранения — с путём); (2) КЭШИРОВАННЫЙ
+    SettingsService (_v05_cache 'settings') не пересобирается -> get_view()
+    отдаёт старый in-memory cfg -> skill_active не обновляется в UI; (3) set_skill
+    в hive_agent.skills не существует (мёртвый блок) + тихий ok=True при ошибке.
+    """
     nm = str(name or "").strip()
-    res = None
+    cfg = _kg094_self_cfg(self)
+    if not isinstance(cfg, dict):
+        return {"ok": False, "message": "нет config (svc.cfg)", "skill": nm}
+    # каталог config.json = hint для пользовательских навыков (рядом с config.json)
+    hint = None
     try:
-        from hive_agent import skills as _sk
-        import inspect
-        fn = getattr(_sk, "set_skill", None)
-        if callable(fn):
-            try:
-                if inspect.signature(fn).parameters:
-                    res = fn(_kg094_self_cfg(self), nm)
-                else:
-                    res = fn(nm)
-            except TypeError:
-                res = fn(nm)
+        _cp0 = getattr(self.svc, "cfg_path", "") or ""
+        if _cp0:
+            hint = os.path.dirname(str(_cp0)) or None
     except Exception:  # noqa: BLE001
-        pass
+        hint = None
+    if nm:
+        try:
+            from hive_agent import skills as _sk
+            meta, err = _sk.load_skill(nm, hint)
+            if not meta:
+                return {"ok": False, "message": err or "навык не найден",
+                        "skill": nm, "active": nm}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False,
+                    "message": "load_skill: %s: %s" % (type(e).__name__, e),
+                    "skill": nm, "active": nm}
     # персист agent.skill в config.json (семантика 0.9.3 AgentApiMixin)
     try:
-        cfg = _kg094_self_cfg(self)
-        if isinstance(cfg, dict):
-            agent = cfg.setdefault("agent", {})
-            if nm:
-                agent["skill"] = nm
-            else:
-                agent.pop("skill", None)
-            from api_core import save_config
-            save_config(cfg)
-    except Exception:  # noqa: BLE001
-        pass
-    if isinstance(res, dict):
-        return res
-    return {"ok": True, "skill": nm or ""}
+        agent = cfg.setdefault("agent", {})
+        if nm:
+            agent["skill"] = nm
+        else:
+            agent.pop("skill", None)
+        from api_core import save_config
+        _cp = str(getattr(self.svc, "cfg_path", "") or "")
+        if not _cp:
+            from api_core import config_path as _cpath
+            _cp = str(_cpath())
+        save_config(cfg, _cp)
+        # 0.9.14 П.9-Б: инвалидация кэша SettingsService — следующий
+        # loadSettingsView() перечитает config.json с диска и покажет активный
+        # навык (✓). Без этого get_view() возвращал СТАРЫЙ in-memory cfg.
+        try:
+            _v05_cache(self).pop("settings", None)
+        except Exception:  # noqa: BLE001
+            pass
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False,
+                "message": "save: %s: %s" % (type(e).__name__, e),
+                "skill": nm, "active": nm}
+    return {"ok": True, "skill": nm or "", "active": nm or ""}
 
 
 def _js_mcp_restart(self, name):
     """0.9.3 (47aa6c4c, A7): «Перезапустить» MCP-сервер (сброс счётчика попыток)."""
     # 0.9.4 ФИКС-A: напрямую через модуль моста (без AgentService)
     return _kg094_mcp_call(self, "restart", name)
+
+
+def _js_task_export(self, task_id, fmt="md"):
+    """0.9.16 P8: экспорт истории задачи в .md (кнопка «💾 Сохранить задачу»)."""
+    try:
+        fmt = str(fmt or "md").strip().lower()
+        if fmt not in ("md", "markdown"):
+            return {"ok": False, "error": "формат пока только 'md'"}
+        q, _store, _db = _v05_queue(self)
+        tid = _v05_task_id(task_id)
+        r = _js_task_history(self, task_id, limit=500)
+        if not r.get("ok"):
+            return {"ok": False, "error": r.get("error") or "нет истории"}
+        messages = r.get("messages") or []
+        tool_events = r.get("tool_events") or []
+        meta = {}
+        try:
+            if _store is not None:
+                _rows = _store.query_all("SELECT title,status,result_tail FROM task_queue WHERE id=?", (tid,))
+                if _rows:
+                    meta = _rows[0]
+        except Exception:  # noqa: BLE001
+            meta = {}
+        lines = []
+        lines.append("# Задача #%s" % tid)
+        lines.append("")
+        lines.append("- **Заголовок:** %s" % (meta.get("title") or "-"))
+        lines.append("- **Статус:** %s" % (meta.get("status") or "-"))
+        lines.append("- **Сессия:** %s" % (r.get("session_id") or "-"))
+        lines.append("")
+        if meta.get("result_tail"):
+            lines.append("## Итог задачи")
+            lines.append("")
+            lines.append(str(meta.get("result_tail")))
+            lines.append("")
+        lines.append("## Сообщения (%d)" % len(messages))
+        lines.append("")
+        for _m in messages:
+            lines.append("**%s:**" % (_m.get("role") or "?"))
+            lines.append(str(_m.get("content") or ""))
+            lines.append("")
+        if tool_events:
+            lines.append("## Вызовы инструментов (%d)" % len(tool_events))
+            lines.append("")
+            for _e in tool_events:
+                _res = str(_e.get("result") or "")
+                if len(_res) > 200:
+                    _res = _res[:200] + "..."
+                lines.append("- `%s` [%s] %s %s" % (_e.get("name") or "?",
+                                 "OK" if _e.get("ok") else "FAIL",
+                                 _e.get("ts") or "", _res))
+            lines.append("")
+        text = "\n".join(lines)
+        import webview
+        win = webview.windows[0] if webview.windows else None
+        if win is None:
+            return {"ok": False, "error": "нет окна"}
+        res = win.create_file_dialog(_dialog_kind("SAVE"),
+                                     save_filename="hive_task_%s.md" % tid,
+                                     file_types=("Markdown (*.md)",))
+        if not res:
+            return {"ok": True, "saved": None, "message": "отменено"}
+        path = res if isinstance(res, str) else res[0]
+        with open(path, "w", encoding="utf-8-sig", newline="") as f:
+            f.write(text)
+        try:
+            self.svc.log("task_export: %s (%d симв.)" % (path, len(text)))
+        except Exception:  # noqa: BLE001
+            pass
+        return {"ok": True, "saved": str(path), "chars": len(text)}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
 
 def _js_mcp_set_enabled(self, name, enabled=True):
@@ -2894,10 +3314,284 @@ def _js_mcp_set_enabled(self, name, enabled=True):
                     if isinstance(s, dict) and s.get("name") == str(name or ""):
                         s["enabled"] = bool(enabled)
                 from api_core import save_config
-                save_config(cfg)
+                # rest#25 (0.9.18 вход): save_config(cfg) БЕЗ пути писал в
+                # config_path() по умолчанию (класс бага 0.9.14 П.9-Б, observation
+                # key_bravo #2408) -> mcp.enabled не персистился. Зеркалим
+                # паттерн _kg094_skill_set: путь с fallback + инвалидация кэша.
+                _cp = str(getattr(self.svc, "cfg_path", "") or "")
+                if not _cp:
+                    from api_core import config_path as _cpath
+                    _cp = str(_cpath())
+                save_config(cfg, _cp)
+                try:
+                    _v05_cache(self).pop("settings", None)
+                except Exception:  # noqa: BLE001
+                    pass
     except Exception:  # noqa: BLE001
         pass
+# --------------------------------------------------------------------------- #
+# 0.9.17 P6-бэк (ЦИКЛ-4): КАТАЛОГ НАВЫКОВ — 6 опциональных методов моста.
+# Контракт UI ЦИКЛ-3 §1.3: UI вызывает их через skillsApi(name) с проверкой
+# typeof api()[name] === "function"; отсутствие метода не ломает вкладку.
+# Логика — в hive_agent/skills.py (каталог навыка = skills/<name>/SKILL.md).
+# --------------------------------------------------------------------------- #
+def _p6_skills_hint(self):
+    """Каталог config.json = hint для пользовательских навыков (0.9.17 P6-бэк)."""
+    try:
+        d = _v05_cfg_dir(self)
+        if d:
+            return d
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        cp = str(getattr(self.svc, "cfg_path", "") or "")
+        if cp:
+            return os.path.dirname(cp) or None
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _js_skills_dir(self):
+    """0.9.17 P6-бэк: путь каталога навыков -> {ok, dir}."""
+    try:
+        from hive_agent import skills as _sk
+        d = _sk.skills_root(_p6_skills_hint(self), create=True)
+        return {"ok": bool(d), "dir": d or ""}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "dir": "",
+                "error": "%s: %s" % (type(e).__name__, e)}
+
+
+def _js_skill_read(self, name=""):
+    """0.9.17 P6-бэк: read-only содержимое SKILL.md навыка -> {ok, path, text}."""
+    try:
+        from hive_agent import skills as _sk
+        text, path, err = _sk.skill_read(str(name or ""), _p6_skills_hint(self))
+        if text is None:
+            return {"ok": False, "path": path or "", "text": "",
+                    "error": err or "навык не найден"}
+        return {"ok": True, "path": path, "text": text}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "path": "", "text": "",
+                "error": "%s: %s" % (type(e).__name__, e)}
+
+
+def _js_skill_create_example(self, kind=""):
+    """0.9.17 P6-бэк: создать пример навыка (security|doc_writer|postgres_expert)."""
+    try:
+        from hive_agent import skills as _sk
+        meta, err = _sk.create_example(str(kind or ""), _p6_skills_hint(self))
+        if not meta:
+            return {"ok": False, "error": err or "пример не создан"}
+        return {"ok": True, "name": meta.get("name", ""),
+                "dir": meta.get("dir", "")}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+def _js_skill_add_dir(self):
+    """0.9.17 P6-бэк: выбрать каталог навыка (SKILL.md) и скопировать в skills/."""
+    try:
+        import webview
+        win = webview.windows[0] if webview.windows else None
+        if win is None:
+            return {"ok": False, "error": "нет окна"}
+        res = win.create_file_dialog(_dialog_kind("FOLDER"))
+        if isinstance(res, (list, tuple)):
+            src = str(res[0]) if res else ""
+        else:
+            src = str(res or "")
+        if not src:
+            return {"ok": False, "error": "каталог не выбран"}
+        from hive_agent import skills as _sk
+        meta, err = _sk.skill_add_dir(src, _p6_skills_hint(self))
+        if not meta:
+            return {"ok": False, "error": err or "навык не добавлен"}
+        return {"ok": True, "name": meta.get("name", ""),
+                "dir": meta.get("dir", "")}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+def _js_skills_init(self, init_examples=True):
+    """0.9.18 P-SKILLS-DIR: «Инициализация» каталога навыков.
+
+    Спрашиваем каталог у человека (webview FOLDER, как _js_skill_add_dir) ->
+    set_skills_dir(path, init_examples) в черновике настроек: mkdir + 3 примера
+    + app_settings skills.dir. Человек затем жмёт «Сохранить» (атомарно, БД +
+    dump config.json) и hot-reload подхватывает каталог <=1.5 с.
+    """
+    try:
+        import webview
+        win = webview.windows[0] if webview.windows else None
+        if win is None:
+            return {"ok": False, "error": "нет окна"}
+        res = win.create_file_dialog(_dialog_kind("FOLDER"))
+        if isinstance(res, (list, tuple)):
+            d = str(res[0]) if res else ""
+        else:
+            d = str(res or "")
+        if not d:
+            return {"ok": False, "error": "каталог не выбран"}
+        svc = _v05_settings_svc(self)
+        r = svc.set_skills_dir(d, init_examples=bool(init_examples))
+        _v05_cache(self).pop("settings", None)
+        try:
+            self.svc.log("skills init: dir=%s created=%s"
+                         % (r.get("skills_dir", ""), r.get("created", [])))
+        except Exception:  # noqa: BLE001
+            pass
+        return {"ok": True, "dir": r.get("skills_dir", ""),
+                "created": r.get("created", []), "examples": r.get("examples", False)}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+def _js_skill_delete(self, name=""):
+    """0.9.17 P6-бэк: удалить навык (каталог навыка или legacy yaml)."""
+    try:
+        from hive_agent import skills as _sk
+        ok, err = _sk.skill_delete(str(name or ""), _p6_skills_hint(self))
+        if not ok:
+            return {"ok": False, "error": err or "навык не удалён"}
+        return {"ok": True, "name": str(name or "")}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+# --------------------------------------------------------------------------- #
+# 0.9.18 P-CFG-DUMP (b) (HTQ a2b42ef8): config.json = РЕЗЕРВНАЯ КОПИЯ.
+# Источник правды — app_settings (0.9.17 P1). Обычное «Сохранить» пишет БД;
+# явная кнопка делает защищённый dump config.json из БД.
+# --------------------------------------------------------------------------- #
+def _cfg_protect_dump(cfg_path: str) -> dict:
+    """Защищённое зеркало config.json из app_settings (app_settings НЕ трогаем).
+
+    Повторяет dump-ветку settings_store.save_config_dict (L524) дословно —
+    flatten -> _protect (DPAPI по is_secret_key) -> unflatten -> .tmp ->
+    os.replace, — но БЕЗа записи в БД. Свой шифр НЕ изобретаем.
+    """
+    info = {"ok": False, "path": str(cfg_path or ""), "protected": 0, "error": ""}
+    try:
+        import json as _json
+        if not cfg_path:
+            info["error"] = "no_cfg_path"
+            return info
+        from hive_agent import settings_store as _ss
+        eff = _ss.effective_config(str(cfg_path))
+        if not isinstance(eff, dict) or not eff:
+            info["error"] = "no_db_layer"      # БД-слоя нет = прежний config.json жив
+            return info
+        safe = {}
+        n = 0
+        for k, v in _ss.flatten(eff).items():
+            p = _ss._protect(k, v)
+            if p != v:
+                n += 1
+            safe[k] = p
+        tmp = str(cfg_path) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            _json.dump(_ss.unflatten(safe), f, ensure_ascii=False, indent=2)
+        os.replace(tmp, str(cfg_path))
+        info.update({"ok": True, "protected": n})
+        return info
+    except Exception as e:  # noqa: BLE001
+        info["error"] = "%s: %s" % (type(e).__name__, e)
+        return info
+
+
+def _js_save_backup(self):
+    """0.9.18 P-CFG-DUMP (b): ЯВНАЯ резервная копия config.json из БД (DPAPI)."""
+    try:
+        svc05 = _v05_settings_svc(self)
+        cfg_path = str(getattr(svc05, "config_path", "") or "")
+        if not cfg_path:
+            return {"ok": False, "error": "config_path неизвестен (v05_dev не найден?)"}
+        r = _cfg_protect_dump(cfg_path)
+        try:
+            self.svc.log("save_backup: ok=%s protected=%s %s"
+                         % (r.get("ok"), r.get("protected"), r.get("error") or ""))
+        except Exception:  # noqa: BLE001
+            pass
+        if not r.get("ok"):
+            return {"ok": False, "error": r.get("error", "dump не выполнен"),
+                    "config_path": cfg_path}
+        return {"ok": True, "config_path": cfg_path, "protected": r.get("protected"),
+                "note": "app_settings — источник правды; config.json = резервная копия"}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+def _js_app_version(self):
+    """0.9.18 (HTQ a2b42ef8): APP_VERSION из модуля клиента (для метки в UI).
+
+    _client_module() — тот же резолвер, что чинил mёртвые кнопки в 0.3.2
+    (f89fbdcb): в PyInstaller-ONEFILE главный скрипт живёт как '__main__'.
+    """
+    try:
+        mod = _client_module()
+        v = str(getattr(mod, "APP_VERSION", "") or "") if mod is not None else ""
+        if not v:
+            return {"ok": False, "error": "клиент не найден (APP_VERSION недоступен)"}
+        return {"ok": True, "version": v, "name": str(getattr(mod, "APP_NAME", "") or "")}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+def _js_skills_dir_open(self):
+    """0.9.17 P6-бэк: открыть каталог навыков в проводнике ОС."""
+    try:
+        from hive_agent import skills as _sk
+        d = _sk.skills_root(_p6_skills_hint(self), create=True)
+        if not d:
+            return {"ok": False, "error": "каталог навыков недоступен"}
+        try:
+            if hasattr(os, "startfile"):
+                os.startfile(d)  # noqa: S606 — Windows: открыть проводник
+            else:
+                import subprocess
+                subprocess.Popen(["xdg-open", d])
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "dir": d,
+                    "error": "%s: %s" % (type(e).__name__, e)}
+        return {"ok": True, "dir": d}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
     return res
+
+
+# --------------------------------------------------------------------------- #
+# 0.9.18 P-INT (HTQ a2b42ef8): произвольные интеграции — мост к kg_settings.
+# Пароль/токен здесь НЕ принимаются: их человек вводит в маскированное поле
+# строки интеграции (прежний канал collectIntegChanges -> settings_apply), а
+# сюда приходит только ИМЯ (добавить/удалить секцию).
+# --------------------------------------------------------------------------- #
+def _js_integration_add(self, name=""):
+    """Создать (черновик) произвольную интеграцию: integrations.<name>."""
+    try:
+        svc = _v05_settings_svc(self)
+        res = svc.set_integration(str(name or ""), url="")
+        _v05_cache(self).pop("settings", None)
+        return {"ok": True, "integration": res.get("integration"),
+                "key": res.get("key", ""), "dirty": sorted(svc.overrides.keys())}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
+
+
+def _js_integration_remove(self, name=""):
+    """Удалить произвольную интеграцию (черновик). Legacy-4 бэкенд не отдаст."""
+    try:
+        svc = _v05_settings_svc(self)
+        res = svc.remove_integration(str(name or ""))
+        _v05_cache(self).pop("settings", None)
+        return {"ok": True, "removed": res.get("removed"),
+                "remaining": res.get("remaining", []),
+                "dirty": sorted(svc.overrides.keys())}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}
 
 
 _JS_METHODS = {
@@ -2928,6 +3622,8 @@ _JS_METHODS = {
     "settings_apply": _js_settings_apply,
     "settings_save": _js_settings_save,
     "settings_repair": _js_settings_repair,
+    "app_version": _js_app_version,          # 0.9.18: метка версии в UI
+    "app_restart": _js_app_restart,          # 0.9.14 п.1: перезапуск по кнопке
     "db_init": _js_db_init,
     "tools_pending": _js_tools_pending,
     "tools_approve": _js_tools_approve,
@@ -2956,7 +3652,9 @@ _JS_METHODS = {
     "task_answer": _js_task_answer,
     "task_close": _js_task_close,
     "task_ask": _js_task_ask,
+    "task_inject": _js_task_inject,  # 0.9.14 п.2: вопрос к действующей задаче
     "task_wake": _js_task_wake,
+    "task_export": _js_task_export,  # 0.9.16 P8: экспорт истории задачи в .md
     "task_pause": _js_task_pause,  # 0.9.1 (HR 2deffcc6): пауза/возобновление
     # 0.9.0 s5a (key_alfa): беклог задач + архив задач (GO человека 27.12, HR 71aa00f8)
     "backlog_list": _js_backlog_list,
@@ -2969,6 +3667,21 @@ _JS_METHODS = {
     # 0.9.3 (47aa6c4c, вариант B): НАВЫКИ — список/выбор/сброс
     "agent_skills_list": _kg094_skills_list,   # 0.9.4 ФИКС-A
     "agent_skill_set": _kg094_skill_set,   # 0.9.4 ФИКС-A
+    # 0.9.17 P6-бэк (ЦИКЛ-4): КАТАЛОГ навыков — 6 опциональных методов моста
+    # (контракт UI ЦИКЛ-3 §1.3; UI вызывает через skillsApi() с typeof-guard)
+    "skills_dir": _js_skills_dir,
+    "skill_read": _js_skill_read,
+    "skill_create_example": _js_skill_create_example,
+    # 0.9.18 P-CFG-DUMP (b): явная резервная копия config.json из app_settings
+    "save_backup": _js_save_backup,
+    "skill_add_dir": _js_skill_add_dir,
+    # 0.9.18 P-SKILLS-DIR (HTQ a2b42ef8): «Инициализация» каталога навыков
+    "skills_init": _js_skills_init,
+    "skill_delete": _js_skill_delete,
+    "skills_dir_open": _js_skills_dir_open,
+    # 0.9.18 P-INT (HTQ a2b42ef8): произвольные интеграции из UI
+    "integration_add": _js_integration_add,
+    "integration_remove": _js_integration_remove,
 }
 
 
@@ -3000,7 +3713,7 @@ def open_agent_window(root, service):
     steps_var = tk.IntVar(value=int(agent_cfg.get("max_steps", 20)))
     ttk.Spinbox(top, from_=1, to=60, textvariable=steps_var, width=5).grid(row=0, column=3)
     ttk.Label(top, text="max_tokens:").grid(row=0, column=4, sticky="w", padx=(8, 0))
-    toks_var = tk.IntVar(value=int(agent_cfg.get("max_tokens", 4096)))
+    toks_var = tk.IntVar(value=int(agent_cfg.get("max_tokens", 500000)))
     ttk.Spinbox(top, from_=256, to=32768, increment=256,
                 textvariable=toks_var, width=7).grid(row=0, column=5)
 

@@ -190,11 +190,46 @@ def mask_secrets(ctx, text) -> str:
     return s
 
 
+def _derived_hosts(ctx) -> list:
+    """0.9.14 п.В: при ПУСТОМ allowed_hosts дополнительно разрешать хосты
+    настроенных интеграций (jira/zabbix/confluence/itcrm base_url + api_url) —
+    интеграции работают из коробки, остальное — fail-closed."""
+    out = []
+    try:
+        from urllib.parse import urlsplit
+        cfg = ctx.get("cfg")
+        cands = []
+        for name in ("jira", "zabbix", "confluence", "itcrm"):
+            sec = _section(ctx, name)
+            for k in ("base_url", "url"):
+                v = sec.get(k)
+                if isinstance(v, str) and v.strip():
+                    cands.append(v)
+        au = getattr(cfg, "api_url", None) or (getattr(cfg, "api_base", None) if cfg else None)
+        if isinstance(au, str) and au.strip():
+            cands.append(au)
+        for u in cands:
+            try:
+                h = (urlsplit(u.strip()).hostname or "").lower()
+                if h:
+                    out.append(h)
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def host_allowed(ctx, host: str) -> bool:
     allowed = _http_section(ctx).get("allowed_hosts") or []
     host = (host or "").lower().strip()
     if not allowed:
-        return True
+        # 0.9.14 п.В: пусто = НЕ «разрешено всё» (fail-closed); compat-флаг
+        # allow_all_hosts=true (ставится автоматически для старых конфигов)
+        # + хосты настроенных интеграций.
+        if bool(_http_section(ctx).get("allow_all_hosts", False)):
+            return True
+        return host in set(_derived_hosts(ctx))
     for pat in allowed:
         p = str(pat).lower().strip()
         if not p:
@@ -204,7 +239,7 @@ def host_allowed(ctx, host: str) -> bool:
                 return True
         elif p == host or ("*" in p and _glob(p, host)):
             return True
-    return False
+    return host in set(_derived_hosts(ctx))
 
 
 def _glob(pat: str, host: str) -> bool:

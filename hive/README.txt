@@ -13,7 +13,7 @@
 НАЗНАЧЕНИЕ
 ----------
 Настольное приложение (Windows .exe) для работы с OpenAI-совместимым API
-https://api.example.com/v1 :
+https://api.aihive.dfcloud.ru/v1 :
   * экран настроек: API URL + токен, «Проверить соединение» (GET /v1/models);
   * чат со стримингом (SSE, инкрементальная отрисовка), markdown-lite
     (код-блоки, списки, **жирный**), Stop / Retry / Новая сессия;

@@ -1,0 +1,94 @@
+# HIVE 0.9.17 — PATCH MANIFEST (29.12.2026)
+# Owner: alfa (senior), координатор: key_qwen27b, deep-анализ: swarm3 (DataFort).
+# HTQ: 042178be (ЦИКЛЫ 1–3, закрыт) + 4f6fe37f (остаток: P3 + ЦИКЛ-4).
+# База: 0.9.16 (PATCH_MANIFEST_0916.txt). Рабочее дерево: 5ed01204_0917_work.
+# GATES (заполняет senior на прогоне): G1 compileall; G2 js_gate; G3 маркеры;
+# G4 diff vs 0916. НИ ОДИН apply-скрипт 0.9.17 НЕ прогонялся исполнителями
+# (shell/python у сабов нет) — прогон и py_compile за senior'ом (alfa).
+# Все apply-скрипты: fail-closed (ВСЕ якоря сверяются ДО записи, count != 1 ->
+# sys.exit(2), файл не тронут) + EOL-aware (bytes -> CRLF/LF -> LF-норм ->
+# хунки -> возврат EOL -> .tmp -> os.replace), печать «OK <file> <n> hunk(s)».
+
+## A) ЦИКЛ-1 — UI/настройки (P4, P5, P7, P8-UI)
+- P4: ручное имя агента — placeholder/подсказки без «НАТО» (alfa/bravo/charlie).
+- P5: правки экрана настроек (ЦИКЛ-1, v05_dev/apply_ui_*_v0917.py).
+- P7: правки очереди/доски задач (ЦИКЛ-1).
+- P8-UI: селект «Навык» в форме задачи (ui/index.html #task-skill + agent.js
+  loadTaskSkills() из api().settings_view().skills) — v05_dev/apply_crlf_batch_v0917.py.
+- Скрипты: v05_dev/apply_ui_p4_v0917.py, apply_ui_p8_v0917.py, apply_p10_v2_v0917.py,
+  v05_dev/apply_crlf_batch_v0917.py (CRLF-aware батч P4/P8/P10-v2).
+
+## B) ЦИКЛ-2 — бэкенд настроек и отчётов (P1, P9)
+- P1: hive_agent/settings_store.py — app_settings (SQLite) как ИСТОЧНИК ПРАВДЫ
+  настроек; config.json остаётся dump-ом для отката; слой упал -> читаем config.json
+  (нулевая регрессия). Точка входа: hive_agent/config.py load_config -> effective_config.
+- P9: hive_agent/tools/report_tools.py — report_to_human (запись human_request,
+  маппинг kind report->info) + правило _REPORT_PROMPT_BLOCK в agent_loop.
+- Скрипты: v05_dev/apply_c2_*_v0917.py (ЦИКЛ-2).
+
+## C) ЦИКЛ-3 — UI «Навыки» + показ ответа человека (P6-UI, P9b)
+- P6-UI: ui/index.html — отдельная вкладка «Навыки» (#tab-skills), панель
+  #sk-dir/#sk-list/#sk-view, кнопки «Создать пример» (security/doc_writer/
+  postgres_expert), «＋ Добавить каталог»; в «Настройках» разведены три раздела:
+  «Инструменты агента» / «MCP-серверы» / «Навыки (Skills)».
+- P6-UI: ui/agent.js — renderSkills() рисует на вкладке, строка «каталог: sk.dir||sk.path»,
+  кнопки «SKILL.md» (read-only) и «Удалить», skillsApi()/loadSkillsTab()/skillRead()/
+  skillCreateExample()/skillAddDir()/skillDelete()/initSkillsTab(); «tab-skills» в списке
+  панелей и в init().
+- P9b: ui/agent.js renderTaskQuestions — отвеченный вопрос показывает
+  «ответ человека · <answered_at>» без поля ввода (ориентир: status='answered' +
+  answered_at; kind='info' для отчёта).
+- Скрипты: v05_dev/apply_ui_c3_p6_v0917.py (11 хунков), v05_dev/apply_ui_c3_p9b_v0917.py (1 хунк).
+
+## D) ЦИКЛ-4 — P2 (логи), P6-бэк (навыки-каталог), P8-бэк (навык задачи), VER
+- P2 (key_qlm53): hive_client.py — CONSOLE_BUILD = sys.stdout is not None;
+  windowed (hive_client.exe) FileHandler НЕ создаёт (нет hive.log), console
+  (hive_client_console.exe) — полный hive.log DEBUG + консоль.
+  Скрипты: v05_dev/apply_c4_p2_v0917.py, v05_dev/test_console_build_v0917.py.
+- VER (key_qlm53): APP_VERSION 0.9.16 -> 0.9.17 во ВСЕХ вхождениях ЯКОРЯМИ
+  (hive_client.py:51 + api_core.py + hive_agent/config.py + ui/**).
+  Скрипт: v05_dev/apply_ver_v0917.py.
+- P6-бэк (key_dsf4): hive_agent/skills.py ПЕРЕПИСАН под «каталог навыка»
+  skills/<name>/SKILL.md (frontmatter name/description + тело = промпт) + ОБА
+  формата (каталог + legacy yaml) в ЕДИНОМ list_skills(); skills_dirs() —
+  приоритет НЕ изменён; danger_scan на входе ОБОИХ форматов; при пустом skills/
+  создаются 3 примера (security, doc_writer, postgres_expert); load_skill ->
+  meta['prompt'] + meta['dir'] (каталог) + meta['path'] (файл, читает UI).
+  Файлы: hive_agent/skills.py, v05_dev/skills/{security,doc_writer,postgres_expert}/SKILL.md,
+  v05_dev/apply_c4_p6_v0917.py, v05_dev/test_skills_c4_v0917.py.
+- P6-бэк (key_dsf4): hive_agent/agent_loop.py — load_skill в ДВУХ точках:
+  tools_allow-пересечение (~155, запоминает self._skill_meta) и _system_prompt()
+  блок «# НАВЫК:» (~345) — meta['prompt'] + блок «# КАТАЛОГ НАВЫКА: <dir>»,
+  событие system_prompt source=dir||path.
+- P6-бэк (key_dsf4): agent_tab.py — 6 опциональных методов моста (контракт UI
+  ЦИКЛ-3 §1.3): skills_dir, skill_read, skill_create_example, skill_add_dir,
+  skill_delete, skills_dir_open + регистрация в _JS_METHODS; поле sk.dir в
+  settings_view().skills (обогащение из skills.list_skills()).
+- P8-бэк (key_dsf4): task_queue.skill TEXT — ИДЕМПОТЕНТНО через _add_columns
+  (НЕ правкой CREATE TABLE в schema_v2.sql): hive_agent/store.py _bootstrap_p8skill
+  + вызов из Store.__init__; v05_dev/kg_queue.py — колонка в ADD-списке self-heal
+  (_ensure_engine_schema); enqueue(..., skill=None) — колонка в INSERT только при
+  не-None; agent_tab.py _js_task_create пробрасывает payload.skill; agent_loop.py
+  проброс task.skill -> cfg.skill ДО сужения tools_allow и ДО _system_prompt.
+  Скрипты: v05_dev/apply_c4_p8_v0917.py, v05_dev/test_task_skill_p8_v0917.py.
+
+## E) P3 (key_dsf4) — токены + имя агента в messages и tool_events
+- hive_agent/schema.sql: +4 колонки в messages (строки 28–41) И +4 в tool_events
+  (строки 44–56): prompt_tokens INTEGER, completion_tokens INTEGER,
+  total_tokens INTEGER, agent TEXT. Таблица usage (59–71) НЕ изменена (запрет ТЗ).
+- hive_agent/store.py: _P3_MSG_COLS/_P3_TOOL_COLS + _bootstrap_p3 (паттерн
+  _bootstrap_p4/_add_columns, schema_meta-флаг schema_p3_version='1'), вызов из
+  Store.__init__ рядом с _bootstrap_p4; append_tool_event/append_message — новые
+  kwargs ТОЛЬКО с дефолтами (обратная совместимость), fallback на прежний INSERT
+  при sqlite3.OperationalError (старая БД без колонок).
+- hive_agent/agent_loop.py: _agent_name() (role_name -> cfg.role -> 'agent');
+  после LLM-вызова usage (prompt/completion/total) -> self._p3_usage/_p3_agent ->
+  assistant-строка messages (prompt_tokens/completion_tokens/total_tokens/agent) и
+  tool_events (токены того LLM-вызова, который породил инструмент).
+- Скрипты: v05_dev/apply_c3_p3_v0917.py (10 хунков), v05_dev/test_tokens_p3_v0917.py.
+
+## НЕ ДЕЛАЛИ (по GO/статусу)
+- Прогон apply-скриптов и py_compile — за senior'ом (alfa): у сабов нет shell/python.
+- Живой UI-клик по вкладке «Навыки» и живой цикл с навыком — после прогона.
+- Deploy/поставка 0.9.17 — только по явному GO человека.
+- P10-v2 (max_tokens=500000) — вне 0.9.17-манифеста (ЦИКЛ-1, отдельный скрипт).

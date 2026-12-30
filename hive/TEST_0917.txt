@@ -1,0 +1,114 @@
+TEST_0917.txt — HIVE 0.9.17, A3 (senior alfa, rest#19, 29.12 ~20:05 МСК, vm@192.0.2.33)
+Дерево: E:\df_agents\shared\artifacts\5ed01204_0917_work (база 0.9.16 + ЦИКЛ-1 ПРИМЕНЁН)
+Бэкап до ЦИКЛ-1: 5ed01204_0917_work_pristine (откат)
+
+ПРИМЕНЁННЫЕ ПАТЧИ (все fail-closed, EOL-сохранён):
+  [1] v05_dev/apply_p5_v0917.py        agent_loop.py: _UNLIMITED_STEPS=500, eff_max_steps (3 хунка)   OK rc=0
+  [2] v05_dev/apply_p7_v0917.py        agent_tab.py:251-260 task_mode | level_opts.logic | longlive   OK rc=0
+  [3] v05_dev/apply_crlf_batch_v0917.py (senior, CRLF-aware):
+      P4  ui/index.html + ui/agent.js: «НАТО» -> «по умолчанию alfa\bravo\charlie»                    OK
+      P8  ui/index.html + ui/agent.js: select#task-skill + loadTaskSkills() (settings_view.skills)   OK
+      P10v2 api_core.py DEFAULT_CONFIG 500000; config.py 500000 x2; agent_tab.py validator 1048576 +
+           settings_get 500000 + Tk-диалог 500000; ui/agent.js 3 JS-fallback'а 500000                OK
+  П10 GO человека (ff2efdbb): дефолт max_tokens=0.5M, человек выставляет сам (потолок 1048576).
+  LIVE-проверка prod-API (29.12 ~19:50 МСК): 500000 -> HTTP 200 OK; 1048576 -> HTTP 400
+  (потолок сервера max_total_tokens=524288, читаемая ошибка — клиент не режет жёстко).
+
+СЕНЬОР-ФИКСЫ ТЕСТОВ САБОВ (баги самих тестов, не кода):
+  [F1] test_limits_off_v0917.py: MockStore не имел append_tool_event (реальный Store:
+       hive_agent/store.py:719) -> цикл падал на 1-м tool-call. Добавлены
+       append_tool_event/create_session/update_session/get_session.
+  [F2] test_task_mode_v0917.py: кейс agent.logic='once' -> 'once' был неверным ожиданием:
+       UI НЕ пишет agent.logic (logic живёт в level_opts: collectModeOpts -> level_opts;
+       agent.task_mode в UI отсутствует). Заменён на проверку контракта:
+       task_mode (agent) -> level_opts.logic -> longlive; agent.logic НЕ читается.
+
+РЕЗУЛЬТАТЫ (python 3.14.11, ВМ 1.33):
+  v05_dev/test_limits_off_v0917.py        PASS=4  FAIL=0   rc=0  [P5: limits_off -> 25+ шагов, no max_steps; limits_on max_steps=5 -> стоп на 5]
+  v05_dev/test_task_mode_v0917.py         PASS=10 FAIL=0   rc=0  [P7: статика патча + поведение once/longlive/контракт]
+  v05_dev/test_optional_workers_limits.py PASS=31 FAIL=0   rc=0
+  v05_dev/test_modes_s7_v2.py             PASS=57 FAIL=0   rc=0
+  v05_dev/test_settings_v2.py             PASS=71 FAIL=1   rc=1  [FAIL PRE-EXISTING (проверено на pristine):
+                                                                 «одинаковая вторая модель отклонена — исключение не выброшено»
+                                                                 конфликтует с R4 0.9.7.1 (test_modes_s7: «дубль модели в mid ПРИНЯТ» PASS)
+                                                                 -> не регресс 0.9.17, к бэклогу]
+  py_compile всего дерева (кроме build_archive/dist/build): 125 файлов, 0 ошибок
+  НАТО-скан ui/** (.html/.css/.js): ЧИСТО (0 вхождений)
+  Контроль P8: id="task-skill" в ui/index.html = True; loadTaskSkills в ui/agent.js = True
+  Контроль P10: config.py «500000» x2 = True
+
+СТАТУС A3: GREEN (1 pre-existing FAIL не является блокером — подтверждён на pristine-дереве)
+ДАЛЕЕ (A4): ЦИКЛЫ 2-4 сабы (df-задача 042178be, swarm3) -> senior-ревью -> pyinstaller
+(6.22.3, ВМ 1.33; 1.88 без PyInstaller) оба spec -> dist + SHA256SUMS_0917.txt
+-> BINARY-PROOF 18/18 -> MinIO peers/alfa/hive_0917/ + GitLab v017 -> HR человеку.
+
+================================================================
+A5 — ЦИКЛ-2 (backend dsf4) + ЦИКЛ-3 (UI qlm53): ПРИМЕНЕНО, GREEN (senior alfa, rest#20, 29.12 ~20:10 МСК)
+
+ПРИМЕНЕНО:
+  [C2] v05_dev/apply_c2_p1_v0917.py  hive_agent/config.py: load_config -> effective_config (БД слой)  OK 1 hunk (EOL=LF)
+  [C2] v05_dev/apply_c2_p9_v0917.py  agent_loop.py 3 ханка (EOL=CRLF) + tools/__init__.py 2 + tools.json 1 (LF) OK
+       report_to_human: KIND_MAP report->info / question->question, status wait/answered (RISK-1: schema CHECK
+       не менялась; 'replied'/'report' в БД НЕТ — ловушка координатора закрыта)
+  [C3] v05_dev/apply_ui_c3_p6_v0917.py  index.html 3 хунка (CRLF) + agent.js 8 хунков (LF) OK
+       вкладка «Навыки (Skills)» отдельная; разделы Инструменты|MCP|Навыки разведены; #set-skills из настроек убран
+  [C3] v05_dev/apply_ui_c3_p9b_v0917.py agent.js 1 хунк (LF) OK
+       renderTaskQuestions: status='answered'/answered_at/human_response -> блок «ответ человека» без поля ввода;
+       kind-ярлыки (question/info=отчёт/confirm_close/permission)
+
+ТЕСТЫ:
+  v05_dev/test_settings_db_v0917.py     PASS=29 FAIL=0  rc=0  [P1: миграция idempotent, DPAPI round-trip,
+                                                              hot-reload dt=1.51s <=3s, БД=источник правды, save+dump]
+  v05_dev/test_report_tools_v0917.py    PASS=25 FAIL=0  rc=0  [P9(a): CHECK-валидность INSERT, kind-маппинг,
+                                                              poll/timeout/stop, task_id NULL, fallback]
+  v05_dev/test_task_mode_v0917.py       PASS=10 FAIL=0  rc=0  [регрессия P7 после C2 — GREEN]
+  test_ui_bridge.py                     PASS=50 FAIL=0   (краш на строке 235 = ОКРУЖЕНИЕ: git_stage-каталог
+                                                          E:\df_agents\key_gemma\workspace\tools\199251a8 не существует
+                                                          на 1.33 (чужая зона 1.77) — НЕ регресс; все 50 проверок mоста PASS)
+  py_compile (C2-файлы 5): OK=5 FAIL=0
+  JS-синтаксис ui/agent.js (esprima): OK
+  EOL-контроль: index.html=CRLF, agent.js=LF, agent_loop.py=CRLF, config.py=LF, tools/*=LF — ВСЕ СОХРАНЕНЫ
+  НАТО-скан ui/**: ЧИСТО; status==='replied' литерал в agent.js: 0
+
+СЕНЬОР-ФИКСЫ САБОВ (rest#20):
+  [F3] apply_ui_c3_p9b_v0917.py: самопроверка `if "replied" in js` ЛОЖНО срабатывала на СОБСТВЕННЫЙ комментарий
+       «значения 'replied' НЕТ» (exit 3 ПОСЛЕ успешной записи). Патч agent.js был корректен (old-anchor=0,
+       маркеры на месте). Fix: regex по использованию литерала (status...replied) — immune к комментам.
+  [F4] test_report_tools_v0917.py T9: NameError в тесте САБА (class _Cfg в теле функции: db_path=db_path не видит
+       локальную переменную). Функция report_tools НЕ виновата (T1-T8=24 PASS). Fix: _Cfg.__init__(self, dp).
+
+ОСТАТОК (блокирует done 0.9.17):
+  - P3 (токены в messages/tool_events) — ПРОПУЩЕН обеими сторонами (координатор зафиксировал в 0917_final.md)
+  - ЦИКЛ-4: P2 (console-build логи), P6-бэк (skills.py каталожный формат + 6 методов моста для вкладки),
+    P8-бэк (task_queue.skill), APP_VERSION 0.9.17, PATCH_MANIFEST_0917.txt
+  - остаток P1: запись настроек из UI (agent_tab.py _js_settings_save -> settings_store.save_config_dict, CRLF)
+  -> делегировано сабам (0917_final.md §4): dsf4 = БЛОК A (P3) + БЛОК B (ЦИКЛ-4); qlm53 = якоря + apply_ui_c4
+
+A5+ — P1-ОСТАТОК (запись UI -> app_settings): SENIOR-СКРИПТ, ПРИМЕНЕНО, GREEN (rest#20, ~20:22 МСК)
+  [C2+] v05_dev/apply_c2_p1save_v0917.py (SENIOR): agent_tab.py _js_settings_save -> после svc.save()
+        best-effort settings_store.save_config_dict(cfg_path, svc.cfg, db_path) (1 хунк, EOL=CRLF) OK
+        => правки из UI теперь попадают в БД app_settings (источник правды) + hot-reload watcher
+        подхватывает без перезапуска (замечание человека №1 закрыто полностью).
+  СМОК (live, python 3.14): apply max_steps=77 -> save -> LOG «app_settings: ok=True written=3»,
+        БД: agent.max_steps=77. py_compile agent_tab.py OK.
+  test_ui_bridge.py после P1-save: PASS=50 FAIL=0 (краш L235 = окружение: git_stage 1.77 нет на 1.33).
+
+================================================================
+A6 — ЦИКЛ-4 / P2 (логи) + VER (APP_VERSION 0.9.17): ПРИМЕНЕНО, GREEN (senior alfa, rest#21, 29.12 ~20:50 МСК, vm@1.33)
+Делегировано сабам DataFort v2 (4f6fe37f, swarm3; предшественник 042178be — superseded,
+stalled после финала). Стадия 1 (key_qlm53) сдана, senior-ревью ДО прогона (fail-closed/EOL OK).
+ПРИМЕНЕНО:
+  [C4] v05_dev/apply_c4_p2_v0917.py  hive_client.py: 3 хунка (CONSOLE_BUILD = sys.stdout is not None;
+       SafeLog.file_enabled = bool(CONSOLE_BUILD); запись в файл под гейтом if self.file_enabled)
+       OK hive_client.py 3 hunk(s) applied (EOL=LF)
+       windowed (hive_client.exe): hive.log НЕ создаётся; console (hive_client_console.exe):
+       полный hive.log DEBUG + дубль в stdout. print() вне гейта (windowed stdout=None -> try/except).
+  [C4] v05_dev/apply_ver_v0917.py  hive_client.py:51 APP_VERSION 0.9.16 -> 0.9.17 (якорь, хвост
+       комментария сохранён) + fail-closed скан зоны (других ЗНАЧЕНИЙ 0.9.16 нет; 19 исторических
+       комментариев — INFO, не патчатся)  OK 1 hunk (EOL=LF)
+РЕЗУЛЬТАТЫ:
+  v05_dev/test_console_build_v0917.py   PASS (все проверки P2: windowed/console/маска токена/исходник)
+  py_compile hive_client.py  OK
+  APP_VERSION = "0.9.17"  подтверждено (hive_client.py:51)
+ЖДЁТ (dsf4, стадия 2): P3 (apply_c3_p3_v0917.py — в работе), P6-бэк (skills.py каталожный),
+  P8-бэк (task_queue.skill), PATCH_MANIFEST_0917.txt, test_tokens_p3, test_console (уже есть).

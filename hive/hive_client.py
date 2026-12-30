@@ -50,7 +50,7 @@ from api_core import (  # noqa: E402
 APP_NAME = "hive Client"
 # v0.3.0 (f89fbdcb): ТЗ f4469eda S4 = «интеграция клиента v0.3»; alfa не подняла
 # версию (осталось 0.2.0) — привели к плану. Один источник истины = APP_VERSION.
-APP_VERSION = "0.9.13"   # 0.9.7.1 R4: разрешены одинаковые модели на разных ролях (HR 0134cbcb); база 0.9.3 (task 70278415, HR d0504c88 SOW, 27.12): MCP-серверы (stdio/NDJSON bridge, гейт mcp:* + approve TTL, per-server enabled, sha256-гейт) + навыки/skills (YAML-профили, danger-сканер, tools_filter, level_mask; UI-экран расширений); база = 0.9.2
+APP_VERSION = "0.9.19"  # 0.9.19 (HTQ 1e0317bd, senior alfa): FIX-0 max_tokens 1 000 000 во всех 4 местах (kg_settings/agent_api/index.html/agent_tab) + FIX-1 черновики «Ваш ответ» не сбрасываются + FIX-2 вопросы свёрнуты в <details> + FIX-3 вопрос => waiting_human и finish_task не закрывает задачу + FIX-4 reaper зомби-аренд + FIX-5 allow_extra гейтит доп. воркеров/рой + FIX-6 hard-set max_parallel + B1 синхронная финализация worker_jobs + B4 тихий DEBUG-поллинг task_view + B7 версия в логе без хардкода 0.8.2; # 0.9.18 (HTQ a2b42ef8, senior alfa): P-INT (интеграции из БД + integration_call) + P-VIS (browser/desktop в UI) + P-MCP (вкладка «MCP») + P-SKILLS-DIR (каталог навыков + «Инициализация») + P-CFG-DUMP(b) (config.json = резервная копия)  # 0.9.15.1 (5ed01204): P0-2 DPAPI at-rest + P0-3 control-plane (ревью qwen4-max)  # 0.9.14 (5ed01204): 9+3 пункта (HR 2ad4c479/153b2681)   # 0.9.7.1 R4: разрешены одинаковые модели на разных ролях (HR 0134cbcb); база 0.9.3 (task 70278415, HR d0504c88 SOW, 27.12): MCP-серверы (stdio/NDJSON bridge, гейт mcp:* + approve TTL, per-server enabled, sha256-гейт) + навыки/skills (YAML-профили, danger-сканер, tools_filter, level_mask; UI-экран расширений); база = 0.9.2
                         # kind=import|backend, traceback в лог) + выбор логики работы агентов
                         # serial (1 задача) | peer2peer (до 3).
                         # 0.5.2 (1f2e9eab): экран «Задачи», режимы S7+mid (1 агент + 2 модели),
@@ -91,6 +91,12 @@ UI_DIR = _resolve_ui_dir()
 HISTORY_FILENAME = "hive_history.json"
 LOG_FILENAME = "hive.log"
 
+# 0.9.17 P2 (логи): windowed-сборка (hive_client.exe, PyInstaller --windowed)
+# стартует без консоли -> sys.stdout is None. В ней файловый лог НЕ создаём
+# (hive.log отсутствует — ожидаемое поведение по ТЗ P2). console-сборка
+# (hive_client_console.exe) пишет полный hive.log (DEBUG) + дублирует в консоль.
+CONSOLE_BUILD = sys.stdout is not None
+
 DEFAULT_CHAT_MODEL = "deepseek-v4.1-flash-df"
 DEFAULT_GEN_MODEL = "qwen-image-2.1-turbo-df"
 VISION_KNOWN = ["deepseek-v4.1-flash-df", "qwen3.8-27b-df",
@@ -122,6 +128,9 @@ class SafeLog:
                 self.path = _HERE / LOG_FILENAME
         self._token = token or ""
         self._lock = threading.Lock()
+        # 0.9.17 P2: файловый лог только в console-сборке (см. CONSOLE_BUILD).
+        # windowed: hive.log не создаётся вовсе (ТЗ P2).
+        self.file_enabled = bool(CONSOLE_BUILD)
 
     def set_token(self, token):
         self._token = token or ""
@@ -135,12 +144,14 @@ class SafeLog:
     def __call__(self, msg, level="INFO"):
         line = "%s [%s] %s" % (time.strftime("%Y-%m-%d %H:%M:%S"), level,
                                self._scrub(msg))
-        with self._lock:
-            try:
-                with open(self.path, "a", encoding="utf-8") as f:
-                    f.write(line + "\n")
-            except OSError:
-                pass
+        # 0.9.17 P2: в windowed-сборке файл не пишем (hive.log не создаётся).
+        if self.file_enabled:
+            with self._lock:
+                try:
+                    with open(self.path, "a", encoding="utf-8") as f:
+                        f.write(line + "\n")
+                except OSError:
+                    pass
         try:
             print(line)
         except Exception:
@@ -204,7 +215,12 @@ class Service:
     """Вся бизнес-логика клиента. GUI (pywebview/tkinter) только вызывает методы."""
 
     def __init__(self, cfg_path=None, log=None):
-        self.cfg_path = cfg_path
+        # 0.9.16 P1-FIX-5: cfg_path детерминированно (до load_config)
+        try:
+            from api_core import config_path as _cp32
+            self.cfg_path = cfg_path or str(_cp32())
+        except Exception:
+            self.cfg_path = cfg_path
         self.cfg = load_config(cfg_path)
         # ka_g32_cfg_autocreate (G32 key_alfa rest#18; HR def4c303 ВАРИАНТ А человека):
         # требование «настроечные файлы при первом старте рядом с exe»:
@@ -715,7 +731,10 @@ def _wrap_jsapi_logging(cls, log):
     Методы остаются в классе (dir() не меняется - pywebview-мост не ломается).
     Поллинг-методы (chat_poll/agent_poll/...) не логируются - шум каждые ~1с."""
     import time as _t
-    skip = {"chat_poll", "agent_poll", "checker_poll", "debug_log"}
+    # 0.9.19 B4 (SPEC §8): ~95% hive.log = DEBUG-строка на КАЖДЫЙ поллинг
+    # task_view (UI опрашивает каждые 2 с). Поллинг-методы в файл на DEBUG не
+    # пишем; вместо них agent_tab._poll_log() даёт INFO не чаще 1/60 с.
+    skip = {"chat_poll", "agent_poll", "checker_poll", "debug_log", "task_view"}
     for name in list(vars(cls)):
         if name.startswith("_") or name in skip:
             continue
@@ -737,7 +756,7 @@ def _wrap_jsapi_logging(cls, log):
                     _rstat = "ok"
                     if isinstance(res, dict) and res.get("ok") is False:
                         _rstat = "ret-FALSE: %s" % ((res.get("error") or
-                                                    res.get("message") or "?")[:90])
+                                                    res.get("message") or "?")[:300])  # 0.9.16 P1-FIX-4: полный путь в логе (было :90)
                     log("UI %s(%s) -> %s (%.0f ms)" % (name, args_s, _rstat, (_t.time() - t0) * 1000), "DEBUG")
                     return res
                 except Exception as e:
@@ -745,7 +764,10 @@ def _wrap_jsapi_logging(cls, log):
                     raise
             return _wrapped
         setattr(cls, name, _mk(fn, name))
-    log("debug-логирование UI включено (0.8.2 r218; HIVE_DEBUG=0 отключает)", "DEBUG")
+    # 0.9.19 B7 (SPEC §8): версия в строке лога — из APP_VERSION, а не хардкод
+    # старую хардкод-версию (в hive.log человек годами читал устаревшую версию UI).
+    log("debug-логирование UI включено (%s; HIVE_DEBUG=0 отключает)"
+        % (APP_VERSION,), "DEBUG")
 
 
 def run_pywebview(service):
@@ -1102,7 +1124,7 @@ def run_selftest(args):
             import json as _json
             from hive_agent.tools import http_api_tools as _ext
             _b1 = hasattr(_ext, "time") and hasattr(_ext, "_safe_url")
-            _b2 = _ext.normalize_api_base("https://pm.example.com/browse/SUP-1")[0] == "https://pm.example.com"
+            _b2 = _ext.normalize_api_base("https://pm.datafort.ru/browse/SUP-1")[0] == "https://pm.datafort.ru"
             _b3 = bool(_ext.json_expect_error(
                 {"cfg": None}, {"content_type": "text/html", "status": 200, "url": "u"}))
             _b4 = "config_selfcheck" in _tl.registry()[1]
@@ -1146,9 +1168,14 @@ def run_selftest(args):
             _app_js = (_uidir / "app.js").read_text(encoding="utf-8", errors="replace")
             _css = (_uidir / "style.css").read_text(encoding="utf-8", errors="replace")
             _ok_copy = ('execCommand("copy")' in _copy_js) and ("window.kgCopy" in _copy_js)
-            _ok_panel = ('id="integ-panel"' in _html3
-                         and 'id="integ-zabbix-session" type="password"' in _html3
-                         and 'id="agent-copy-feed"' in _html3)
+            # v0.5.0-актуализация (rest#24): панель «Интеграции» перенесена в
+            # «Настройки» (v0.5.0, 199251a8) и рендерится ДИНАМИЧЕСКИ из agent.js
+            # (setRenderIntegrations -> #set-integrations, классы set-integ-row/
+            # set-integ-url/-user/-secret); статических id v0.3.3 в HTML больше
+            # нет — функциональность не удалена, перенесена.
+            _ok_panel = ('id="set-integrations"' in _html3
+                         and 'set-integ-row' in (_uidir / "agent.js").read_text(
+                             encoding="utf-8", errors="replace"))
             _ok_sel = "user-select: text" in _css
             _ok_js = ("kgCopy.enhance" in (_uidir / "agent.js").read_text(
                 encoding="utf-8", errors="replace")) and ("kgCopy.enhance(bubble" in _app_js)
@@ -1236,12 +1263,16 @@ def run_selftest(args):
             _html5 = (_uidir / "index.html").read_text(encoding="utf-8", errors="replace")
             _ajs5 = (_uidir / "agent.js").read_text(encoding="utf-8", errors="replace")
             _css5 = (_uidir / "style.css").read_text(encoding="utf-8", errors="replace")
-            _need5 = ("agent-settings-save", "agent-settings-hint", "agent-dirty",
-                      "agent-tools-save", "integ-save-top")
+            # v0.5.0-актуализация (rest#24): явное сохранение вкладки «Агент»
+            # теперь = единая sticky-панель «Настройки» (#set-save / #set-apply /
+            # #set-status); старая кнопка и hint-элементы удалены редизайном,
+            # JS-связка осталась: on("set-save","click",settingsSave) +
+            # agentSettingsSave() (v0.3.5 binding) + markDirty + бэкенд-метод.
+            _need5 = ("set-save", "set-apply", "set-status")
             _miss5 = [t for t in _need5 if ('id="%s"' % t) not in _html5]
             _ok_js5 = all(k in _ajs5 for k in ("agentSettingsSave", "collectAgentSettings",
                                                "markDirty", "agent_settings_save",
-                                               "integ-save-top"))
+                                               'on("set-save"'))
             _ok_css5 = ("kg-save-row" in _css5) and ("kg-dirty" in _css5)
             _missing5api = [m for m in ("agent_settings_save",) if not hasattr(JsApi, m)]
             _ok_tab5, _beh5 = False, ""
@@ -1484,6 +1515,14 @@ def run_selftest(args):
 # --------------------------------------------------------------------------- #
 
 def main(argv=None):
+    # 0.9.16 P5-FIX-2: --hive-run-script ПЕРВАЯ ветка (runpy) — до --config/--mode/selftest.
+    # run_python (frozen) вызывает [sys.executable, "--hive-run-script", script].
+    if len(sys.argv) >= 3 and sys.argv[1] == "--hive-run-script":
+        _script = sys.argv[2]
+        sys.argv = [_script] + sys.argv[3:]
+        import runpy
+        runpy.run_path(_script, run_name="__main__")
+        raise SystemExit(0)
     ap = argparse.ArgumentParser(
         prog="hive_client",
         description="hive Client — GUI-клиент к OpenAI-совместимому API (aihive/dfcloud).")

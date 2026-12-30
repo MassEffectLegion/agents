@@ -1,0 +1,57 @@
+# HIVE 0.9.16 — PATCH MANIFEST (29.12.2026)
+# Owner: alfa (координатор), deep-анализ: U2 swarm3 da19af21 (DataFort), senior-патчи: alfa.
+# GO человека: HR e5f92996 (версия ПО 0.9.16, «агент не пишет по завершению задачу в
+# human_request» => P9 = d2d7fed3). База: 0.9.15.1 (restore + патчи, без LLM-rewrite).
+# GATES: G1 compileall 98 files 0 fails; G2 js_gate 5/5 PASS; G3 маркеры 14/14;
+# G4 diff vs 0915: +191/-7 (7 = ожидаемые замены).
+
+## B) hive_client.py (1520 -> 1532)
+- P1-FIX-5: Service.__init__: cfg_path = cfg_path or str(config_path()) — детерминированный путь config.
+- P1-FIX-4: _wrap_jsapi_logging: обрезка причины ret-FALSE [:90] -> [:300] (видна полная причина).
+- P5-FIX-2: --hive-run-script — первая ветка main(): зашитый python (sys.executable) вместо системного.
+
+## C) ui/agent.js (2483 -> 2557, JS-GATE PASS)
+- P2a/b/c: font_scale — настройки шрифта сохраняются (localStorage + apply).
+- P3a-g: showTaskHistory(id, mode) — ДВЕ истории: base (user/assistant/отчёт) и full (инструменты/действия);
+  кэш st.taskHistory; вкладки active; bind ОДИН РАЗ (window.__hiveHistTabsBound, без утечки слушателей).
+- P4: showTaskText — summary/report_md/report_path (краткая информация текстом + отчёт отдельно).
+- P8a/b: кнопка «💾 Сохранить задачу» + вызов api().task_export(id, "md").
+
+## D) hive_agent/agent_loop.py (974 -> 1017)
+- P9-FIX-4: _drain_human_requests (строка 624) — ответы из human_request (delivered_at IS NULL)
+  -> в контекст ПЕРЕД LLM-шагом (call site 897) + delivered_at. ЧИТАЕТ human_response (колонки
+  answer в схеме НЕТ). P0-5 (should_restart) — уже в базе как _cycle_restart_needed (0.9.7 G4).
+
+## E) hive_agent/longlive.py (130 -> 131) + agent_tab.py (3540 -> 3725)
+- E1: longlive._poll_requests: WHERE answer IS NULL -> WHERE status IN ('wait','new')
+  (колонки answer нет — live-проверка hive.db + schema_v2.sql).
+- P0-1: agent_tab AgentService.__init__: _disp,_dmsg = _get_dispatcher(); ЧЕСТНЫЙ лог —
+  FAILED с причиной вместо всегда «up».
+- P0-4a/b: __init__: при agent.task_mode=='longlive' -> LongLive(self,cfg,store,queue,dispatcher=_disp)
+  + start() (guard двойного старта внутри); log started/FAILED.
+- P0-4c: stop(): longlive.stop(timeout=3.0) ПЕРВЫМ (R4: stop_ev + join), до stop_ev.set().
+- P1-FIX-1: _js_app_restart: _env16 без _PYI_* в ОБА Popen (основной + fallback) —
+  root cause P1 (висячий _MEIPASS после hot-restart -> db_init FileNotFoundError).
+- P1-FIX-3b: _js_db_init except: + hint (проверить путь/права; после hot-restart — запуск exe вручную).
+  (P1-FIX-3a валидация пустого аргумента — уже в базе 0915.)
+- P0-2: _js_task_create: _wake.set() перед return — новая задача берётся без ожидания тика.
+- P9-FIX-1: _js_task_answer: delivery в _pending_human (state==waiting -> value/state/event.set)
+  + _wake.set() — ответ доходит до ЖИВОГО цикла сразу.
+- P9-FIX-2: _js_task_ask: валидация status done/failed/canceled -> ok=False («задача уже закрыта»);
+  ask_human + _wake.set().
+- P9-FIX-3: _js_task_close: _wake.set() после confirm_close; при ok=False (отклонение) —
+  reject-запись в human_request (kind='info') — цикл видит отклонение.
+- P8: _js_task_export (рендер task_history -> .md: заголовок/статус/итоги/сообщения/инструменты,
+  SAVE-диалог Markdown, utf-8-sig) + _JS_METHODS["task_export"].
+
+## F) store.py (824, уже готово в rest#27/28)
+- P4: task_queue.summary/report_path/report_md + human_request.delivered_at (миграции best-effort).
+- P1-FIX-2: _schema_candidates (несколько путей schema.sql вместо одного _MEIPASS).
+
+## Контракт P9 (d2d7fed3) — «агент пишет/читает human_request по завершении»
+- Запись: propose_close/ask_human/confirm_close/reject (kg_queue) + P4-сводка.
+- Чтение: P9-FIX-4 (drain перед LLM-шагом) + E1 (longlive poll) + FIX-1/2/3 (delivery+wake из UI).
+
+## НЕ ДЕЛАЛИ (по GO/статусу)
+- По боту токена — отдельная задача человека.
+- Deploy/поставка — только по явном GO.

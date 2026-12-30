@@ -176,7 +176,9 @@ SELECT q.id, q.title, q.level, q.status, q.priority, q.scheduled_at, q.started_a
        q.close_confirmed, q.cost_rub, q.elapsed_sec,
        (SELECT COUNT(*) FROM task_runs r WHERE r.task_id = q.id) AS n_events,
        (SELECT COUNT(*) FROM human_request h WHERE h.task_id = q.id AND h.status IN ('wait','new')) AS n_questions,
-       (SELECT COUNT(*) FROM worker_jobs w WHERE w.task_id = q.id AND w.status = 'running') AS n_workers
+       (SELECT COUNT(*) FROM worker_jobs w WHERE w.task_id = q.id AND w.status = 'running') AS n_workers,
+       (SELECT COALESCE(json_group_array(json_object('agent', tp.agent, 'role', tp.role)), '[]')
+        FROM task_participants tp WHERE tp.task_id = q.id) AS roles
 FROM task_queue q;
 
 DROP VIEW IF EXISTS v_next_runnable;

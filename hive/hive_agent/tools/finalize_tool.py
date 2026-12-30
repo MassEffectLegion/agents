@@ -30,6 +30,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3  # 0.9.19 FIX-3(b): чтение status задачи при отсутствии ctx['store']
 
 from ._common import err, ok  # helpers.err не принимает kwargs
 
@@ -68,8 +69,64 @@ def check_artifacts(artifacts) -> list:
     return missing
 
 
+def _task_id_of(ctx, args):
+    """task_id: явный args["task_id"] -> ctx["task_id"] -> None (int | None)."""
+    v = (args or {}).get("task_id")
+    if v is None or v == "":
+        v = (ctx or {}).get("task_id")
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _task_status(ctx, task_id):
+    """0.9.19 FIX-3(b): status задачи из task_queue (str | None — если не прочитан).
+
+    Канал — как в report_tools: ctx['store'].query_all (Store цикла), иначе
+    sqlite3 по ctx['db_path'] / ctx['cfg'].db_path. Читаем, а НЕ пишем —
+    инструмент остаётся без сайд-эффектов (шапка модуля).
+    """
+    if task_id is None:
+        return None
+    sql = "SELECT status FROM task_queue WHERE id=?"
+    st = (ctx or {}).get("store")
+    if st is not None and hasattr(st, "query_all"):
+        try:
+            rows = st.query_all(sql, (int(task_id),)) or []
+            if rows:
+                r = rows[0]
+                return str(r.get("status") if hasattr(r, "get") else r[0])
+        except Exception:  # noqa: BLE001
+            return None
+        return None
+    db_path = (ctx or {}).get("db_path")
+    if not db_path:
+        cfg = (ctx or {}).get("cfg")
+        if cfg is not None:
+            db_path = getattr(cfg, "db_path", "") or ""
+    if not db_path:
+        return None
+    try:
+        con = sqlite3.connect(str(db_path), timeout=10.0)
+    except sqlite3.Error:
+        return None
+    try:
+        row = con.execute(sql, (int(task_id),)).fetchone()
+        if row is None:
+            return None
+        return str(row[0] if not hasattr(row, "keys") else row["status"])
+    except sqlite3.Error:
+        return None
+    finally:
+        try:
+            con.close()
+        except sqlite3.Error:
+            pass
+
+
 def finish_task(ctx, args: dict) -> str:
-    """Финализировать задачу: можно только если все заявленные артефакты реально есть."""
+    """Финализировать задачу: артефакты реально есть + задача НЕ ждёт человека."""
     try:
         args = args or {}
         summary = args.get("summary")
@@ -81,9 +138,24 @@ def finish_task(ctx, args: dict) -> str:
         if artifacts is not None and not isinstance(artifacts, (list, tuple)):
             return err("artifacts должен быть списком путей", finalized=False)
 
+        # 0.9.19 FIX-3(b) (SPEC §3, P3): задачу, ждущую ответа человека,
+        # закрывать НЕЛЬЗЯ — иначе вопрос человека теряется (hive.db
+        # человека: task 3=done при human_request #7 kind='question').
+        # Статус ставит report_to_human (apply_0919_fix3a.py), снимает
+        # answer_human (m2/kg_queue.py). Обход — явный force=True.
+        if not args.get("force"):
+            _tid = _task_id_of(ctx, args)
+            _st = _task_status(ctx, _tid)
+            if _st == "waiting_human":
+                return err("задача ждёт ответа человека — сначала ответьте на "
+                           "human_request (панель «Вопросы»), либо force=true, "
+                           "если ответ не нужен",
+                           finalized=False, waiting_human=True, task_id=_tid,
+                           hint="ответьте в UI «Вопросы» или передайте force=true")
+
         paths = _artifact_paths(artifacts)
         missing = check_artifacts(paths)
-        if missing:
+        if missing:  # 0.9.19 FIX-3(b): гейт waiting_human — выше
             text = "ERROR: Missing: " + ", ".join(missing)
             return err(text, text=text, finalized=False, missing=missing,
                        hint="создайте эти файлы и вызовите finish_task снова")

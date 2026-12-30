@@ -32,7 +32,8 @@ def _norm(p: str) -> str:
 
 
 class PathGuard:
-    def __init__(self, workdirs, *, extra_denied=None):
+    def __init__(self, workdirs, *, extra_denied=None, allow_self_db=False,
+                 self_db_real=None):
         self.workdirs = []
         for wd in (workdirs or []):
             if not wd:
@@ -42,9 +43,27 @@ class PathGuard:
             except OSError:
                 continue
         self.extra_denied = list(extra_denied or [])
+        # 0.9.14 п.Б (HR 153b2681): служебная БД hive.db — расхождение
+        # sqlite_list (allowed=true) vs sqlite_schema/query (DENIED по glob hive.db*).
+        # allow_self_db + self_db_real (realpath) = точное исключение из glob'ов
+        # (сам файл + WAL/SHM). Маски секретов и чужие *.db — НЕ трогаем.
+        self._self_db_real = None
+        if allow_self_db and self_db_real:
+            try:
+                self._self_db_real = os.path.normcase(os.path.realpath(str(self_db_real)))
+            except OSError:
+                self._self_db_real = None
 
     # -- внутреннее ---------------------------------------------------------
     def _denied_reason(self, p: Path) -> str | None:
+        # 0.9.14 п.Б: служебная БД самого агента — разрешена, если человек включил
+        # allow_self_db (совпадает с мягким оракулом extra_tools._sqlite_denied_reason).
+        if self._self_db_real:
+            real_low = os.path.normcase(str(p))
+            if (real_low == self._self_db_real
+                    or real_low.startswith(self._self_db_real + "-wal")
+                    or real_low.startswith(self._self_db_real + "-shm")):
+                return None
         parts = [s for s in p.parts if s not in ("", os.sep)]
         for seg in parts:
             low = seg.lower()

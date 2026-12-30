@@ -2,6 +2,8 @@
 # 0.9.3 (70278415): канон 0.8.4 git_stage (renamed beechat->hive);
 # GUI-стек webview/winforms/edgechromium (port P0 alfa 4736a782);
 # s4_budget/s4_pricing/s4_usage_task_migration из v05_dev (199251a8).
+# 0.9.16 (2812897a): R1 (senior) — ЯВНАЯ строка datas для hive_agent/schema.sql,
+#   чтобы fallback exe_dir/hive_agent/schema.sql (P1-FIX-2) был жив в сборке.
 from PyInstaller.utils.hooks import collect_submodules
 
 hiddenimports = ['api_core', 'agent_tab', 'hive_agent', 'hive_agent.agent_loop',
@@ -13,6 +15,7 @@ hiddenimports = ['api_core', 'agent_tab', 'hive_agent', 'hive_agent.agent_loop',
 hiddenimports += collect_submodules('hive_agent')
 hiddenimports += ['s4_budget', 's4_pricing', 's4_usage_task_migration']
 hiddenimports += ['agent_api']   # 0.9.6 (d7152571 P0-2)
+hiddenimports += ['hive_agent.longlive']   # 0.9.16 (2812897a P0-4): longlive-цикл
 hiddenimports += ['webview', 'webview.platforms.winforms', 'webview.platforms.edgechromium',
     'pythonnet', 'clr']
 
@@ -21,6 +24,7 @@ a = Analysis(
     pathex=['v05_dev'],
     binaries=[],
     datas=[('ui', 'ui'), ('hive_agent', 'hive_agent'),
+            ('hive_agent/schema.sql', 'hive_agent'),   # R1 (senior): schema.sql рядом с exe — fallback exe_dir/hive_agent/schema.sql
             ('v05_dev', 'v05_dev')],
     hiddenimports=hiddenimports,
     hookspath=[],
