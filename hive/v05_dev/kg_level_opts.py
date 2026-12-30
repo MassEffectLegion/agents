@@ -36,6 +36,58 @@ _WORKER_DEFAULT_COUNT = {"basic": 0, "mid": 4, "high": 4}
 # спавним (решение роя, key_bravo #1838: XOR да — не плодим сущности).
 _EXTRA_TEAM_SIZES = (3, 5)
 
+# 0.9.20 (HTQ 19676504): «дополнительная команда» = 3..5 агентов с РОЛЯМИ.
+# Переупаковка S5B (роли coordinator/reviewer/executor уже есть в kg_swarm_v3),
+# не с нуля. Валидация: coordinator <= 1, reviewer >= 1, executor <= 3
+# (мин 3 = 1+1+1, макс 5 = 1+1+3).
+EXTRA_TEAM_ROLES = ("coordinator", "reviewer", "executor")
+EXTRA_TEAM_MIN, EXTRA_TEAM_MAX = 3, 5
+_EXTRA_TEAM_ROLE_MAX = {"coordinator": 1, "reviewer": 5, "executor": 3}
+
+
+def norm_extra_team_0920(raw) -> dict:
+    """0.9.20: нормализация extra_team с ролями. Никогда не бросает.
+
+    Возврат: {"enabled": bool, "members": [...], "size": int, "mode": "parallel"}.
+    members обрезаются до 5; лишние роли сверх лимита отбрасываются;
+    если reviewer не набран — первый executor повышается до reviewer
+    (инвариант «reviewer >= 1» контракта).
+    """
+    if not isinstance(raw, dict):
+        raw = {}
+    src = raw.get("members")
+    members = []
+    if isinstance(src, (list, tuple)):
+        for it in list(src)[:EXTRA_TEAM_MAX]:
+            if not isinstance(it, dict):
+                continue
+            role = str(it.get("role") or "").strip().lower()
+            if role not in EXTRA_TEAM_ROLES:
+                role = "executor"
+            members.append({"name": str(it.get("name") or "").strip()[:64],
+                            "role": role,
+                            "model": str(it.get("model") or "").strip()})
+    seen = {"coordinator": 0, "reviewer": 0, "executor": 0}
+    kept = []
+    for m in members:
+        r = m["role"]
+        if seen[r] >= _EXTRA_TEAM_ROLE_MAX[r]:
+            continue
+        seen[r] += 1
+        kept.append(m)
+    if kept and seen["reviewer"] == 0:
+        for m in kept:
+            if m["role"] == "executor":
+                m["role"] = "reviewer"
+                seen["reviewer"] += 1
+                seen["executor"] -= 1
+                break
+    size = len(kept)
+    if size not in _EXTRA_TEAM_SIZES:
+        size = 3 if size < 3 else 5
+    return {"enabled": bool(raw.get("enabled", False)), "members": kept,
+            "size": size, "mode": "parallel"}
+
 __all__ = ["norm_level_opts", "is_legacy", "LEVELS", "ROLES", "LOGICS", "MODES"]
 
 
@@ -154,15 +206,10 @@ def norm_level_opts(level, raw) -> dict:
         _ex_on = False
     if _sub_team_on and _ex_on:
         _ex_on = False   # XOR с sub_team (роя ключ_bravo #1838)
-    _ex_size = _ex_src.get("size", raw.get("extra_team_size"))
-    try:
-        _ex_size = int(_ex_size)
-    except (TypeError, ValueError):
-        _ex_size = 3
-    if _ex_size not in _EXTRA_TEAM_SIZES:
-        _ex_size = 3
-    out["extra_team"] = {"enabled": bool(_ex_on), "size": _ex_size,
-                         "mode": "parallel"}
+    # 0.9.20 (HTQ 19676504): extra_team = 3..5 агентов с РОЛЯМИ (members[]).
+    _ex_norm = norm_extra_team_0920(_ex_src)
+    _ex_norm["enabled"] = bool(_ex_on)
+    out["extra_team"] = _ex_norm
 
     workdirs = _as_list(raw.get("workdirs"))
     out["workdirs"] = workdirs

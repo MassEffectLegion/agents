@@ -48,6 +48,8 @@ __all__ = [
 ]
 
 MIGRATION_FLAG = "migrated_v0917"
+# 0.9.20 (HTQ 19676504): флаг однократной миграции level/level_opts -> agents[].
+MIGRATION_FLAG_0920 = "migrated_v0920"
 POLL_INTERVAL_SEC = 1.5          # человек: «переопрос настроек» 1-2 c
 _KINDS = ("general", "model", "path", "ui", "limit")
 
@@ -272,6 +274,19 @@ class SettingsStore:
             v = row["value"]
         return _unprotect(key, v)
 
+    # ---------- 0.9.20 (HTQ 19676504): мультиагентность ----------
+    def get_agents(self) -> list:
+        """0.9.20: список агентов (<=5) из app_settings['agents']."""
+        return norm_agents(self.get("agents", []))
+
+    def get_extra_team(self) -> dict:
+        """0.9.20: доп. команда (3..5) из app_settings['extra_team']."""
+        return norm_extra_team(self.get("extra_team", {}))
+
+    def get_workers_enabled(self) -> bool:
+        """0.9.20: гейт воркеров (дефолт False)."""
+        return bool(self.get("workers_enabled", False))
+
     def is_empty(self) -> bool:
         with self._lock:
             try:
@@ -468,6 +483,149 @@ def migrate_from_config_json(cfg_path: str, store: SettingsStore | None = None,
         return info
 
 
+# --------------------------------------------------------------------------- #
+# 0.9.20 (HTQ 19676504): мультиагентность — 5 слотов агентов вместо уровней
+# --------------------------------------------------------------------------- #
+
+AGENTS_MAX = 5
+AGENTS_DEFAULT_NAMES = ("alfa", "bravo", "gemma", "delta1", "delta2")
+EXTRA_TEAM_ROLES = ("coordinator", "reviewer", "executor")
+EXTRA_TEAM_MIN, EXTRA_TEAM_MAX = 3, 5
+_EXTRA_TEAM_ROLE_MAX = {"coordinator": 1, "reviewer": 5, "executor": 3}
+
+
+def _int_in(v, lo: int, hi: int, default: int) -> int:
+    """int в диапазоне lo..hi, иначе default (никогда не бросает)."""
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return default
+    return n if lo <= n <= hi else default
+
+
+def norm_agents(raw) -> list:
+    """0.9.20: нормализация app_settings['agents'] -> список словарей (<=5).
+
+    Никогда не бросает: мусор -> ближайший дефолт контракта.
+    """
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            raw = []
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out = []
+    for i, it in enumerate(list(raw)[:AGENTS_MAX]):
+        if not isinstance(it, dict):
+            continue
+        name = str(it.get("name") or "").strip() or AGENTS_DEFAULT_NAMES[i]
+        out.append({
+            "name": name[:64],
+            "model": str(it.get("model") or "").strip(),
+            "context_usage_percent": _int_in(
+                it.get("context_usage_percent"), 50, 100, 95),
+            "controlled_restart_threshold": _int_in(
+                it.get("controlled_restart_threshold"), 50, 100, 80),
+            "completion_max_tokens": _int_in(
+                it.get("completion_max_tokens"), 256, 1000000, 1000000),
+            "min_tool_calls_for_controlled_restart": _int_in(
+                it.get("min_tool_calls_for_controlled_restart"), 1, 50, 3),
+            "enabled": bool(it.get("enabled", True)),
+        })
+    return out
+
+
+def norm_extra_team(raw) -> dict:
+    """0.9.20: доп. команда 3..5 агентов с ролями.
+
+    Валидация ролей: coordinator <= 1, reviewer >= 1, executor <= 3.
+    Никогда не бросает.
+    """
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    members = []
+    for it in (raw.get("members") or [])[:EXTRA_TEAM_MAX]:
+        if not isinstance(it, dict):
+            continue
+        role = str(it.get("role") or "").strip().lower()
+        if role not in EXTRA_TEAM_ROLES:
+            role = "executor"
+        members.append({"name": str(it.get("name") or "").strip()[:64],
+                        "role": role,
+                        "model": str(it.get("model") or "").strip()})
+    seen = {"coordinator": 0, "reviewer": 0, "executor": 0}
+    kept = []
+    for m in members:
+        r = m["role"]
+        if seen[r] >= _EXTRA_TEAM_ROLE_MAX[r]:
+            continue
+        seen[r] += 1
+        kept.append(m)
+    return {"enabled": bool(raw.get("enabled", False)), "members": kept}
+
+
+def migrate_v0920(store) -> dict:
+    """0.9.20: однократная миграция level/level_opts -> agents[].
+
+    Флаг schema_meta['migrated_v0920'] (шаблон — migrated_v0917).
+    basic=1 / mid=2 / high=3 включённых агента; name/model из старого
+    level_opts.models (agent / agent_b / coordinator). Назад не откат.
+    Возврат: {"migrated": bool, "reason": str, "agents": int}.
+    """
+    info = {"migrated": False, "reason": "", "agents": 0}
+    try:
+        if store.meta_get(MIGRATION_FLAG_0920) == "1":
+            info["reason"] = "already_migrated"
+            return info
+        flat = store.all_flat()
+        if "agents" not in flat:
+            lv = str(flat.get("engine.level") or flat.get("agent.level")
+                     or "basic").strip().lower()
+            lv = {"medium": "mid"}.get(lv, lv)
+            n = {"basic": 1, "mid": 2, "high": 3}.get(lv, 1)
+            models = flat.get("agent.level_opts.models")
+            if isinstance(models, str):
+                try:
+                    models = json.loads(models)
+                except Exception:  # noqa: BLE001
+                    models = {}
+            if not isinstance(models, dict):
+                models = {}
+            src = [models.get("agent"), models.get("agent_b"),
+                   models.get("coordinator")]
+            agents = []
+            for i in range(n):
+                agents.append({
+                    "name": AGENTS_DEFAULT_NAMES[i],
+                    "model": str(src[i] or src[0] or "").strip(),
+                    "context_usage_percent": 95,
+                    "controlled_restart_threshold": 80,
+                    "completion_max_tokens": 1000000,
+                    "min_tool_calls_for_controlled_restart": 3,
+                    "enabled": True,
+                })
+            store.set_many({"agents": agents})
+            info.update({"migrated": True, "reason": "from_level",
+                         "agents": len(agents)})
+        else:
+            info["reason"] = "agents_present"
+        if "extra_team" not in flat:
+            store.set_many({"extra_team": {"enabled": False, "members": []}})
+        if "workers_enabled" not in flat:
+            store.set_many({"workers_enabled": False})
+        store.meta_set(MIGRATION_FLAG_0920, "1")
+        return info
+    except Exception as e:  # noqa: BLE001
+        info["reason"] = "%s: %s" % (type(e).__name__, e)
+        return info
+
+
 def effective_config(cfg_path: str, file_dict: dict | None = None) -> dict | None:
     """Действующий конфиг: app_settings (SQLite) как ИСТОЧНИК ПРАВДЫ.
 
@@ -482,6 +640,7 @@ def effective_config(cfg_path: str, file_dict: dict | None = None) -> dict | Non
         store = SettingsStore(dbp)
         try:
             migrate_from_config_json(cfg_path, store)
+            migrate_v0920(store)   # 0.9.20 (HTQ 19676504)
             if store.is_empty():
                 return None
             d = store.as_dict()
@@ -489,6 +648,10 @@ def effective_config(cfg_path: str, file_dict: dict | None = None) -> dict | Non
             store.close()
         if not d:
             return None
+        # 0.9.20 (HTQ 19676504): мультиагентность — нормализованные поля.
+        d["agents"] = norm_agents(d.get("agents"))
+        d["extra_team"] = norm_extra_team(d.get("extra_team"))
+        d.setdefault("workers_enabled", False)
         ensure_watcher(cfg_path, dbp)
         return d
     except Exception:  # noqa: BLE001
@@ -508,6 +671,7 @@ def load_agent_config(cfg_path: str, db_path: str | None = None,
             store = SettingsStore(db_path)
             try:
                 migrate_from_config_json(cfg_path, store)
+                migrate_v0920(store)   # 0.9.20 (HTQ 19676504)
                 if not store.is_empty():
                     d = store.as_dict()
             finally:

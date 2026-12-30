@@ -43,6 +43,34 @@ MODE_MAX = {                                             # (агенты, вор
     "mid":   (2, 4, False),   # 0.9.6 d7152571: средний ≤4
     "high":  (3, 4, True),    # 0.9.6 d7152571: высокий ≤4 + доп-рой
 }
+
+# 0.9.20 (HTQ 19676504): ПЕРЕУПАКОВКА мультиагентности — уровни остаются для
+# обратной совместимости, но лимиты теперь считаются от СПИСКА АГЕНТОВ
+# (app_settings['agents']), а не от level.
+AGENTS_MAX = 5
+MIN_AGENTS_CHOICES = (1, 2, 3, 4, 5)      # select «мин. кол-во агентов на задачу»
+WORKERS_ENABLED_DEFAULT = False        # гейт воркеров: по умолчанию ВЫКЛ
+
+
+def max_parallel_from_agents(agents) -> int:
+    """0.9.20: max_parallel основных = max(1, min(5, count(agents where enabled))).
+
+    Источник — app_settings['agents'], НЕ level. Пустой/мусорный вход -> 1.
+    """
+    n = 0
+    for a in (agents or []):
+        if isinstance(a, dict) and a.get("enabled", True):
+            n += 1
+    return max(1, min(AGENTS_MAX, n))
+
+
+def min_agents_norm(v) -> int:
+    """0.9.20: min_agents задачи = 1..5 (иначе 1). Никогда не бросает."""
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return 1
+    return n if n in MIN_AGENTS_CHOICES else 1
 # v0.5.2 (1f2e9eab s5, GO человека 21.12 HR b98c39cf Q1): «средний» = ОДИН агент
 # + ДВЕ модели (основная + вторая для ПРОВЕРКИ КАЧЕСТВА), а не два агента.
 # Ключи слотов agent_1/agent_2 СОХРАНЕНЫ (старые config.json обязаны читаться),
@@ -721,11 +749,18 @@ class SettingsService:
             "hint": hint,
             "default": MODE_DEFAULT,
             "aliases": dict(MODE_ALIASES),
+            # 0.9.20 (HTQ 19676504): лимиты мультиагентности — от agents[], не от level.
             "limits": {m: {"agents_min": MODE_MIN_AGENTS[m], "agents_max": MODE_MAX[m][0],
                             "workers_max": MODE_MAX[m][1],
                             "agents_count": MODE_AGENT_COUNT[m],
                             "slot_labels": dict(MODE_SLOT_LABELS[m]),
-                            "orchestrator_required": MODE_MAX[m][2]}
+                            "orchestrator_required": MODE_MAX[m][2],
+                            "min_agents_choices": list(MIN_AGENTS_CHOICES),
+                            "max_parallel_from_agents": max_parallel_from_agents(
+                                _get_path(self.effective(), "agents", [])),
+                            "workers_enabled": bool(_get_path(
+                                self.effective(), "workers_enabled",
+                                WORKERS_ENABLED_DEFAULT))}
                        for m in LEVELS},
             "slots": slots_raw,
             "plan": plan,
@@ -1045,6 +1080,13 @@ class SettingsService:
 
     def set_limits(self, **kw) -> dict:
         lim = dict(_get_path(self.effective(), "agent", {}) or {})
+        # 0.9.20 (HTQ 19676504): гейт воркеров. workers_enabled=False (дефолт)
+        # -> воркеры выключены, код воркеров НЕ удалён (откат = флаг True).
+        if not bool(_get_path(self.effective(), "workers_enabled",
+                              WORKERS_ENABLED_DEFAULT)):
+            kw.pop("workers", None)
+            kw.pop("workers_count", None)
+            kw.pop("use_workers", None)
         # 0.9.19 FIX-0 (SPEC §0, P0): max_tokens 200000 -> 1000000.
         # В 0.9.18 правку из PATCH_MANIFEST_0918 НЕ применили -> человек видел
         # «SettingsError: max_tokens вне диапазона 256…200000». Единое значение

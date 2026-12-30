@@ -362,6 +362,10 @@
       // agent_start (сигнатура не менялась).
       level: (val("agent-level-mode") || "basic"),
       level_opts: collectModeOpts(),
+      // 0.9.20: мультиагентность — 5 слотов агентов, доп. команда, гейт воркеров
+      agents: h0920CollectAgents(),
+      extra_team: h0920CollectExtraTeam(),
+      workers_enabled: (($("agent-workers-enabled") || {}).value === "1"),
     };
   }
 
@@ -2263,6 +2267,208 @@ async function loadTasksView(silent) {
     if (sel.value !== cur) sel.value = "";
   }
 
+  /* ================= 0.9.20: МУЛЬТИАГЕНТНОСТЬ (переупаковка) =================
+     agents[] — до 5 слотов основных агентов (имя, модель, контекст%, рестарт%, enabled);
+     max_parallel основных = число включённых агентов (1..5).
+     extra_team — «дополнительная команда» (3..5: coordinator<=1, reviewer>=1, executor<=3).
+     workers_enabled — гейт воркеров (дефолт false): блок воркеров скрыт, код НЕ удалён. */
+  var H0920_SLOT_NAMES = ["alfa", "bravo", "gemma", "delta1", "delta2"];
+  var H0920_SLOT_MAX = 5;
+  var H0920_ET_ROLES = ["coordinator", "reviewer", "executor"];
+
+  function h0920Show(id, on) {
+    var el = $(id);
+    if (!el) return;
+    el.classList.toggle("hidden", !on);
+    el.style.display = on ? "" : "none";
+    var lab = (el.closest ? el.closest("label") : null);
+    if (lab && lab !== el) {
+      lab.classList.toggle("hidden", !on);
+      lab.style.display = on ? "" : "none";
+    }
+  }
+
+  function h0920SlotDefaults(i) {
+    return { name: H0920_SLOT_NAMES[i] || ("agent" + (i + 1)),
+             model: "",
+             context_usage_percent: 95,
+             controlled_restart_threshold: 80,
+             enabled: i === 0 };
+  }
+
+  function h0920SlotModelOptions(sel, models, cur) {
+    if (!sel) return;
+    sel.innerHTML = "";
+    var o0 = document.createElement("option");
+    o0.value = ""; o0.textContent = "— как у агента";
+    sel.appendChild(o0);
+    (models || []).forEach(function (m) {
+      var id = (typeof m === "string") ? m : ((m && (m.id || m.name)) || "");
+      if (!id) return;
+      var o = document.createElement("option");
+      o.value = id; o.textContent = id;
+      sel.appendChild(o);
+    });
+    if (cur) sel.value = cur;
+    if (sel.value !== cur) sel.value = "";
+  }
+
+  function h0920RenderAgents(list) {
+    var body = $("agent-slots-body");
+    if (!body) return;
+    var models = st.modelsList || st.models || [];
+    var arr = (list && list.length) ? list : [];
+    body.innerHTML = "";
+    for (var i = 0; i < H0920_SLOT_MAX; i++) {
+      var d = h0920SlotDefaults(i);
+      var a = arr[i] || {};
+      var tr = document.createElement("tr");
+      tr.setAttribute("data-slot", String(i));
+      var tdN = document.createElement("td");
+      var inN = document.createElement("input");
+      inN.type = "text"; inN.maxLength = 24; inN.className = "slot-name";
+      inN.value = (a.name != null ? String(a.name) : d.name);
+      tdN.appendChild(inN); tr.appendChild(tdN);
+      var tdM = document.createElement("td");
+      var selM = document.createElement("select");
+      selM.className = "slot-model mode-model";
+      h0920SlotModelOptions(selM, models, a.model || "");
+      tdM.appendChild(selM); tr.appendChild(tdM);
+      var tdC = document.createElement("td");
+      var inC = document.createElement("input");
+      inC.type = "number"; inC.min = "50"; inC.max = "100"; inC.className = "slot-ctx";
+      inC.value = String(a.context_usage_percent != null
+        ? a.context_usage_percent : d.context_usage_percent);
+      tdC.appendChild(inC); tr.appendChild(tdC);
+      var tdR = document.createElement("td");
+      var inR = document.createElement("input");
+      inR.type = "number"; inR.min = "50"; inR.max = "100"; inR.className = "slot-restart";
+      inR.value = String(a.controlled_restart_threshold != null
+        ? a.controlled_restart_threshold : d.controlled_restart_threshold);
+      tdR.appendChild(inR); tr.appendChild(tdR);
+      var tdE = document.createElement("td");
+      var inE = document.createElement("input");
+      inE.type = "checkbox"; inE.className = "slot-enabled";
+      inE.checked = (a.enabled != null) ? !!a.enabled : d.enabled;
+      tdE.appendChild(inE); tr.appendChild(tdE);
+      body.appendChild(tr);
+    }
+    var h = $("agent-slots-hint");
+    if (h) h.textContent = "0.9.20: включённых агентов = max_parallel основных (1..5)";
+  }
+
+  function h0920CollectAgents() {
+    var body = $("agent-slots-body");
+    var out = [];
+    if (!body) return out;
+    var rows = body.querySelectorAll("tr");
+    for (var i = 0; i < rows.length && out.length < H0920_SLOT_MAX; i++) {
+      var tr = rows[i];
+      var nEl = tr.querySelector(".slot-name");
+      var mEl = tr.querySelector(".slot-model");
+      var cEl = tr.querySelector(".slot-ctx");
+      var rEl = tr.querySelector(".slot-restart");
+      var eEl = tr.querySelector(".slot-enabled");
+      var name = ((nEl && nEl.value) || "").trim() || H0920_SLOT_NAMES[i] || ("agent" + (i + 1));
+      var ctx = parseInt((cEl && cEl.value) || "95", 10);
+      var rst = parseInt((rEl && rEl.value) || "80", 10);
+      if (isNaN(ctx)) ctx = 95;
+      if (isNaN(rst)) rst = 80;
+      ctx = Math.min(100, Math.max(50, ctx));
+      rst = Math.min(100, Math.max(50, rst));
+      out.push({ name: name,
+                 model: ((mEl && mEl.value) || ""),
+                 context_usage_percent: ctx,
+                 controlled_restart_threshold: rst,
+                 enabled: !!(eEl && eEl.checked) });
+    }
+    return out;
+  }
+
+  function h0920RenderExtraTeam(et) {
+    var en = $("agent-extra-team-enabled");
+    var cnt = $("agent-extra-team-count");
+    var body = $("agent-extra-team-body");
+    if (!body) return;
+    var e = et || {};
+    var members = (e.members && e.members.length) ? e.members : [];
+    if (en) en.checked = !!e.enabled;
+    var n = members.length || 3;
+    if (n < 3) n = 3;
+    if (n > 5) n = 5;
+    if (cnt) cnt.value = String(n);
+    var models = st.modelsList || st.models || [];
+    body.innerHTML = "";
+    for (var i = 0; i < n; i++) {
+      var m = members[i] || {};
+      var role = m.role || (i === 0 ? "coordinator" : (i === 1 ? "reviewer" : "executor"));
+      var tr = document.createElement("tr");
+      var tdN = document.createElement("td");
+      var inN = document.createElement("input");
+      inN.type = "text"; inN.maxLength = 24; inN.className = "et-name";
+      inN.value = (m.name != null ? String(m.name) : ("extra" + (i + 1)));
+      tdN.appendChild(inN); tr.appendChild(tdN);
+      var tdR = document.createElement("td");
+      var selR = document.createElement("select");
+      selR.className = "et-role";
+      H0920_ET_ROLES.forEach(function (r) {
+        var o = document.createElement("option");
+        o.value = r; o.textContent = r;
+        selR.appendChild(o);
+      });
+      selR.value = role;
+      tdR.appendChild(selR); tr.appendChild(tdR);
+      var tdM = document.createElement("td");
+      var selM = document.createElement("select");
+      selM.className = "et-model mode-model";
+      h0920SlotModelOptions(selM, models, m.model || "");
+      tdM.appendChild(selM); tr.appendChild(tdM);
+      body.appendChild(tr);
+    }
+    h0920ApplyExtraTeamVis();
+  }
+
+  function h0920CollectExtraTeam() {
+    var en = $("agent-extra-team-enabled");
+    var body = $("agent-extra-team-body");
+    var members = [];
+    if (body) {
+      var rows = body.querySelectorAll("tr");
+      for (var i = 0; i < rows.length && members.length < 5; i++) {
+        var tr = rows[i];
+        var nEl = tr.querySelector(".et-name");
+        var rEl = tr.querySelector(".et-role");
+        var mEl = tr.querySelector(".et-model");
+        members.push({ name: ((nEl && nEl.value) || "").trim() || ("extra" + (i + 1)),
+                       role: ((rEl && rEl.value) || "executor"),
+                       model: ((mEl && mEl.value) || "") });
+      }
+    }
+    return { enabled: !!(en && en.checked), members: members };
+  }
+
+  function h0920ApplyExtraTeamVis() {
+    var en = $("agent-extra-team-enabled");
+    var on = !!(en && en.checked);
+    h0920Show("agent-extra-team-table", on);
+    h0920Show("agent-extra-team-count", on);
+    var h = $("agent-extra-team-hint");
+    if (h) h.textContent = on
+      ? "роли: координатор ≤1, ревьювер ≥1, исполнителей ≤3 (состав 3..5)"
+      : "доп. команда выключена (опция; 3..5 агентов)";
+  }
+
+  function h0920ApplyWorkersGate(on) {
+    st.workersEnabled = !!on;
+    var hid = $("agent-workers-enabled");
+    if (hid) hid.value = st.workersEnabled ? "1" : "0";
+    h0920Show("agent-workers", st.workersEnabled);
+    h0920Show("agent-workers-count", st.workersEnabled);
+    h0920Show("agent-workers-mode", st.workersEnabled);
+    h0920Show("agent-m-worker", st.workersEnabled);
+    h0920Show("tk-workers-block", st.workersEnabled);
+  }
+
   function collectModeOpts() {
     const lvl = val("agent-level-mode") || "basic";
     const models = {};
@@ -2314,6 +2520,10 @@ async function loadTasksView(silent) {
                           size: (parseInt(val("agent-extra-size"), 10) === 5) ? 5 : 3 };
       if (opts.sub_team) { opts.sub_team = false; opts.sub_team_size = 3; }
     }
+    // 0.9.20: мультиагентность — слоты агентов, доп. команда, гейт воркеров
+    opts.agents = h0920CollectAgents();
+    opts.extra_team = h0920CollectExtraTeam();
+    opts.workers_enabled = (($("agent-workers-enabled") || {}).value === "1");
     const py = val("agent-prompts-yaml");
     if (py) opts.prompts_yaml = py;
     // 0.9.17 P4: ручное имя агента (пусто = по умолчанию alfa/bravo/charlie)
@@ -2423,6 +2633,10 @@ async function loadTasksView(silent) {
         if (py) sel.value = py;
       }
     } catch (e3) { /* tolerant */ }
+    // 0.9.20: таблица 5 слотов агентов + доп. команда + гейт воркеров
+    try { h0920RenderAgents((r2ok && r2ok.agents) || cur.agents || []); } catch (eA) { /* tolerant */ }
+    try { h0920RenderExtraTeam((r2ok && r2ok.extra_team) || cur.extra_team || null); } catch (eE) { /* tolerant */ }
+    try { h0920ApplyWorkersGate(!!((r2ok && r2ok.workers_enabled) || cur.workers_enabled)); } catch (eW) { /* tolerant */ }
     applyModeVisibility(val("agent-level-mode") || "basic");
     modeHint("");
   }
@@ -2447,18 +2661,21 @@ async function loadTasksView(silent) {
     // 0.9.8 S4 (0b330c39): модель воркеров выбирается на всех уровнях —
     // человек назначает модель саб-исполнителей (sel же собирается ниже),
     // что и воркеры 0/2/4 на basic/mid (SOW HR 1ffb7aa0 0.9.4).
-    show("agent-m-worker", true);
+    show("agent-m-worker", !!st.workersEnabled);   // 0.9.20: гейт воркеров
     // 0.9.4 (SOW HR 1ffb7aa0): воркеры (0/2/4) доступны на ВСЕХ уровнях
     // (basic/mid — саб-исполнители, finish-логика); рой доп-агентов — только high.
-    show("agent-workers", true);
-    show("agent-workers-count", true);
-    show("agent-workers-mode", true);
+    show("agent-workers", !!st.workersEnabled);   // 0.9.20: гейт воркеров
+    show("agent-workers-count", !!st.workersEnabled);   // 0.9.20: гейт воркеров
+    show("agent-workers-mode", !!st.workersEnabled);   // 0.9.20: гейт воркеров
     show("agent-subteam", high);
     show("agent-subteam-size", high);
     show("agent-subteam-mode", high);
     // 0.9.6 W3C-096: доп-рой — только high
     show("agent-extra", high);
     show("agent-extra-size", high);
+    // 0.9.20: панель доп. команды видна всегда; состав — по enabled
+    h0920Show("agent-extra-team-panel", true);
+    h0920ApplyExtraTeamVis();
     kg096SyncExtraTeam();
     kg094SyncTeamWorkers();
   }
@@ -2509,6 +2726,26 @@ async function loadTasksView(silent) {
       selL.dataset.bound = "1";
       selL.addEventListener("change", () => applyModeVisibility(selL.value));
     }
+    // 0.9.20: доп. команда — переключатель enabled + состав 3..5
+    const ete = $("agent-extra-team-enabled");
+    if (ete && !ete.dataset.bound) {
+      ete.dataset.bound = "1";
+      ete.addEventListener("change", () => h0920ApplyExtraTeamVis());
+    }
+    const etc = $("agent-extra-team-count");
+    if (etc && !etc.dataset.bound) {
+      etc.dataset.bound = "1";
+      etc.addEventListener("change", () => {
+        const n = parseInt(etc.value, 10) || 3;
+        const cur = h0920CollectExtraTeam();
+        const ms = (cur.members || []).slice(0, n);
+        while (ms.length < n) ms.push({ name: "extra" + (ms.length + 1),
+                                        role: ms.length === 0 ? "coordinator"
+                                          : (ms.length === 1 ? "reviewer" : "executor"),
+                                        model: "" });
+        h0920RenderExtraTeam({ enabled: !!(ete && ete.checked), members: ms });
+      });
+    }
     const sv = $("agent-mode-save");
     if (sv && !sv.dataset.bound) {
       sv.dataset.bound = "1";
@@ -2555,13 +2792,17 @@ async function loadTasksView(silent) {
 
   function collectTaskPayload() {
     // 0.6.1: задача в очередь несёт тот же режим (level_opts)
+    // 0.9.20: ВМЕСТО level — min_agents (1..5); level остаётся legacy-полем
     const lvl = taskVal("tk-level") || "basic";
+    const minAgents = parseInt(taskVal("tk-min-agents"), 10) || 1;
     const opts = collectModeOptsForLevel(lvl);
     // 0.9.4 (SOW HR 1ffb7aa0): «Модель для задачи (basic/mid)» удалена из формы.
     const p = {
       title: taskVal("tk-title"),
       prompt: taskVal("tk-prompt"),
       level: lvl,
+      // 0.9.20: min_agents задачи (1..5) — вместо level
+      min_agents: ([1, 2, 3, 4, 5].indexOf(minAgents) >= 0 ? minAgents : 1),
       priority: taskVal("tk-priority") || 5,
       scheduled_at: taskVal("tk-sched"),
       max_cost_rub: taskVal("tk-cost"),
@@ -2628,7 +2869,8 @@ async function loadTasksView(silent) {
     try { r = await api().task_create(p); }
     catch (e) { tasksHint("task_create: " + e, true); return; }
     if (!r || !r.ok) { tasksHint((r && r.error) || "не поставлено", true); return; }
-    /* 0.9.12 B1 */ tasksHint("в очереди: #" + r.id + " (" + r.level + ")" +
+    /* 0.9.12 B1 */ tasksHint("в очереди: #" + r.id + " (" +
+      (r.min_agents != null ? ("min_agents=" + r.min_agents) : r.level) + ")" +
       (r.warning ? "  — ВНИМАНИЕ: " + r.warning : ""), !!r.warning);
     setVal("tk-title", ""); setVal("tk-prompt", "");
     loadTasksView(true);
@@ -2671,6 +2913,11 @@ async function loadTasksView(silent) {
     loadTaskSkills();   // 0.9.17 P8: наполнить селект «Навык» (settings_view.skills)
     const tkLvl = $("tk-level");
     if (tkLvl) tkLvl.addEventListener("change", tkWorkersApplyCeiling);
+    // 0.9.20: min_agents в форме задачи (вместо level)
+    const tkMin = $("tk-min-agents");
+    if (tkMin) tkMin.addEventListener("change", () => {
+      try { tkWorkersApplyCeiling(); } catch (e) { /* tolerant */ }
+    });
     tkWorkersApplyCeiling();   // начальная установка потолка
     // 0.8.5 s5a (key_alfa): беклог + архив
     on("bl-add", "click", backlogAddFromUI);

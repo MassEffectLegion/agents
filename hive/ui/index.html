@@ -156,12 +156,24 @@
                    placeholder="(необязательно — агент назовёт сам) напр. отчёт за неделю"></label>
             <label>Текст задачи <textarea id="tk-prompt" rows="3"
                    placeholder="что агент должен сделать, подробно"></textarea></label>
-            <label>Уровень работы
+            <!-- 0.9.20: ВМЕСТО level — min_agents (1..5) -->
+            <label>Минимальное кол-во агентов на задачу
+              <select id="tk-min-agents" title="0.9.20: min_agents — минимум агентов на задачу (1/2/3/4/5)">
+                <option value="1">1 — один агент</option>
+                <option value="2">2 — два агента (peer-2-peer)</option>
+                <option value="3">3 — три агента</option>
+                <option value="4">4 — четыре агента</option>
+                <option value="5">5 — пять агентов (нужна доп. команда)</option>
+              </select></label>
+            <!-- 0.9.20: legacy tk-level скрыт (совместимость collectTaskPayload / откат) -->
+            <span id="tk-level-legacy" class="hidden" style="display:none">
+            <label>Уровень работы (legacy 0.9.19)
               <select id="tk-level">
                 <option value="basic">базовый — 1 агент, 1 модель</option>
                 <option value="mid">средний — 1 агент, 2 модели (проверка качества)</option>
                 <option value="high">высокий — 3 агента + воркеры</option>
               </select></label>
+            </span>
             <!-- 0.9.17 P8: навык задачи. Опции (кроме «без навыка») наполняет
                  agent.js loadTaskSkills() из api().settings_view().skills —
                  тот же bridge, что раздел «Навыки» в настройках. -->
@@ -170,9 +182,10 @@
                 <option value="">без навыка</option>
               </select></label>
             <!-- 0.9.7 F3 (d7152571, жалоба 4): выбор воркеров при создании задачи -->
-            <label>Воркеров (саб-агенты finish_task)
+            <!-- 0.9.20: блок воркеров скрыт (гейт workers_enabled=False), код НЕ удалён -->
+            <span id="tk-workers-block" style="display:none" data-gate="workers_enabled"><label>Воркеров (саб-агенты finish_task)
               <input id="tk-workers" type="number" min="0" max="2" value=""
-                     placeholder="как в режиме" title="пусто = как в «Режиме работы агента»; базовый: 0–2; средний: 0–4; высокий: 0–4 либо рой доп-агентов"></label>
+                     placeholder="как в режиме" title="пусто = как в «Режиме работы агента»; базовый: 0–2; средний: 0–4; высокий: 0–4 либо рой доп-агентов"></label></span>
             <label class="check" id="tk-extra-team-row" style="display:none">
               <input id="tk-extra-team" type="checkbox">
               рой доп-агентов (клоны моделей основных агентов; третья БД)</label>
@@ -411,7 +424,18 @@
           <details id="agent-mode-adv" class="adv-limits" open>
             <summary class="hint">режим работы: уровень, модели по ролям, воркеры, логика</summary>
             <div class="agent-row">
-              <label>Уровень</label>
+              <!-- 0.9.20: ВМЕСТО уровня — ТАБЛИЦА 5 СЛОТОВ АГЕНТОВ (agents[] в app_settings).
+                   max_parallel основных = число включённых агентов (1..5). -->
+              <table id="agent-slots-table" class="agent-slots">
+                <thead>
+                  <tr><th>агент</th><th>модель</th><th>контекст %</th><th>рестарт %</th><th>вкл</th></tr>
+                </thead>
+                <tbody id="agent-slots-body"></tbody>
+              </table>
+              <div id="agent-slots-hint" class="hint"></div>
+              <!-- 0.9.20: legacy-селект уровня скрыт (совместимость collectModeOpts / откат) -->
+              <div id="agent-level-legacy" class="hidden" style="display:none">
+              <label>Уровень (legacy 0.9.19)</label>
               <select id="agent-level-mode" title="basic: 1 агент; mid: 2 модели (проверка качества); high: 3 peer + координатор">
                 <option value="basic">базовый (ALPHA)</option>
                 <option value="mid">средний (ALPHA + BRAVO)</option>
@@ -419,6 +443,7 @@
               </select>
               <!-- 0.9.17 P4: ручное имя агента (пусто = по умолчанию alfa\bravo\charlie) -->
               <label class="mode-cell" title="имя основного агента; если не введено — используется alfa\bravo\charlie, и так далее">имя <input id="agent-custom-name" type="text" maxlength="24" placeholder="по умолчанию: alfa\bravo\charlie (если не введено)"></label>
+</div>
 <!-- 0.8.1 (R5, HR 1fe4d90e): «роль» убрана — конфликтовала с
                    «Логикой работы агентов» (serial/peer2peer) -->
             </div>
@@ -432,6 +457,8 @@
               <span title="0.9.8 S4: модель саб-исполнителей (0/2/4) на любом уровне">(0/2/4)</span></label>
             </div>
             <div class="agent-row">
+              <!-- 0.9.20: гейт воркеров (workers_enabled, дефолт False) — блок скрыт, код НЕ удалён -->
+              <input id="agent-workers-enabled" type="hidden" value="0">
               <label class="check"><input id="agent-workers" type="checkbox"> воркеры</label>
               <label class="mode-cell">штук <select id="agent-workers-count">
                 <option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option>
@@ -463,6 +490,19 @@
              </select></label>
              <div id="agent-extra-note" class="hint">доп-рой пишет в отдельную БД (extra.sqlite); взаимоисключающ с «рой дополнительных агентов»</div>
 
+              <!-- 0.9.20: «Дополнительная команда» (extra_team) — опция, 3..5 агентов:
+                   роли coordinator(<=1) / reviewer(>=1) / executor(<=3). -->
+              <div id="agent-extra-team-panel" class="agent-row">
+                <label class="check"><input id="agent-extra-team-enabled" type="checkbox"> дополнительная команда (extra_team)</label>
+                <label class="mode-cell">состав <select id="agent-extra-team-count">
+                  <option value="3">3</option><option value="4">4</option><option value="5">5</option>
+                </select></label>
+                <table id="agent-extra-team-table" class="agent-slots">
+                  <thead><tr><th>имя</th><th>роль</th><th>модель</th></tr></thead>
+                  <tbody id="agent-extra-team-body"></tbody>
+                </table>
+                <div id="agent-extra-team-hint" class="hint">роли: координатор ≤1, ревьювер ≥1, исполнителей ≤3</div>
+              </div>
               <label>профиль промптов</label>
               <select id="agent-prompts-yaml"><option value="">— нет (по задаче)</option></select>
               <span class="mode-cell"><button id="agent-mode-save" class="btn-secondary" type="button"

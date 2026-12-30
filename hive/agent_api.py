@@ -179,6 +179,88 @@ def _m2_level_of(config, cfg=None):
     return "basic"
 
 
+# --------------------------------------------------------------------------- #
+# 0.9.20 (HTQ 19676504): мультиагентность — нормализация agents/extra_team
+# --------------------------------------------------------------------------- #
+
+_AGENTS_MAX_0920 = 5
+_AGENTS_DEFAULT_NAMES_0920 = ("alfa", "bravo", "gemma", "delta1", "delta2")
+_EXTRA_ROLES_0920 = ("coordinator", "reviewer", "executor")
+_EXTRA_ROLE_MAX_0920 = {"coordinator": 1, "reviewer": 5, "executor": 3}
+
+
+def _int_in_0920(v, lo, hi, default):
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return default
+    return n if lo <= n <= hi else default
+
+
+def _agents_0920(cfg) -> list:
+    """0.9.20: нормализация agents[] из cfg (<=5 слотов). Никогда не бросает."""
+    raw = (cfg or {}).get("agents") if isinstance(cfg, dict) else None
+    if isinstance(raw, str):
+        try:
+            import json as _json
+            raw = _json.loads(raw)
+        except Exception:  # noqa: BLE001
+            raw = []
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out = []
+    for i, it in enumerate(list(raw)[:_AGENTS_MAX_0920]):
+        if not isinstance(it, dict):
+            continue
+        out.append({
+            "name": str(it.get("name") or "").strip()[:64]
+                    or _AGENTS_DEFAULT_NAMES_0920[i],
+            "model": str(it.get("model") or "").strip(),
+            "context_usage_percent": _int_in_0920(
+                it.get("context_usage_percent"), 50, 100, 95),
+            "controlled_restart_threshold": _int_in_0920(
+                it.get("controlled_restart_threshold"), 50, 100, 80),
+            "completion_max_tokens": _int_in_0920(
+                it.get("completion_max_tokens"), 256, 1000000, 1000000),
+            "min_tool_calls_for_controlled_restart": _int_in_0920(
+                it.get("min_tool_calls_for_controlled_restart"), 1, 50, 3),
+            "enabled": bool(it.get("enabled", True)),
+        })
+    return out
+
+
+def _extra_team_0920(cfg) -> dict:
+    """0.9.20: доп. команда 3..5 агентов с ролями. Никогда не бросает."""
+    raw = (cfg or {}).get("extra_team") if isinstance(cfg, dict) else None
+    if isinstance(raw, str):
+        try:
+            import json as _json
+            raw = _json.loads(raw)
+        except Exception:  # noqa: BLE001
+            raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    members = []
+    for it in (raw.get("members") or [])[:5]:
+        if not isinstance(it, dict):
+            continue
+        role = str(it.get("role") or "").strip().lower()
+        if role not in _EXTRA_ROLES_0920:
+            role = "executor"
+        members.append({"name": str(it.get("name") or "").strip()[:64],
+                        "role": role,
+                        "model": str(it.get("model") or "").strip()})
+    seen = {"coordinator": 0, "reviewer": 0, "executor": 0}
+    kept = []
+    for m in members:
+        r = m["role"]
+        if seen[r] >= _EXTRA_ROLE_MAX_0920[r]:
+            continue
+        seen[r] += 1
+        kept.append(m)
+    return {"enabled": bool(raw.get("enabled", False)), "members": kept}
+
+
 def _m2_max_parallel(level):
     """max_parallel задач для уровня: 1-я компонента MODE_MAX (1/2/3).
 
@@ -190,6 +272,11 @@ def _m2_max_parallel(level):
         if os.path.isdir(_v05) and _v05 not in sys.path:
             sys.path.insert(0, _v05)
         import kg_settings
+        # 0.9.20 (HTQ 19676504): max_parallel основных = count(agents where
+        # enabled), а НЕ компонента MODE_MAX уровня. level — только fallback.
+        _fn = getattr(kg_settings, "max_parallel_from_agents", None)
+        if callable(_fn):
+            return max(1, int(_fn(getattr(kg_settings, "AGENTS", None) or [])))
         mm = getattr(kg_settings, "MODE_MAX", None) or {}
         row = mm.get(lv)
         if row:
@@ -1196,7 +1283,14 @@ class AgentApiMixin:
             default = ag.get("model") or cfg.get("chat_model", "")
         except Exception:  # noqa: BLE001
             default = ""
-        return {"ok": True, "models": out, "default": default}
+        # 0.9.20 (HTQ 19676504): текущие слоты агентов (таблица 5 слотов UI).
+        _agents = []
+        try:
+            _agents = _agents_0920(self.svc.cfg or {})
+        except Exception:  # noqa: BLE001
+            _agents = []
+        return {"ok": True, "models": out, "default": default,
+                "agents": _agents}
 
     def agent_settings_get(self):
         """0.6.1: () -> {ok, level, level_opts, limits, prompts_yaml, warnings[]}."""
@@ -1220,12 +1314,23 @@ class AgentApiMixin:
                   "cycle_restart_percent", "cycle_restart_tokens"):
             if k in agent:
                 limits[k] = agent[k]
+        # 0.9.20 (HTQ 19676504): мультиагентный контракт — agents/extra_team/
+        # workers_enabled (источник правды app_settings, слой cfg).
+        _ag = _agents_0920(cfg)
+        _et = _extra_team_0920(cfg)
+        _we = bool(cfg.get("workers_enabled", False))
         return {"ok": True, "level": level, "level_opts": opts,
                 "limits": limits, "prompts_yaml": agent.get("prompts_yaml"),
+                "agents": _ag, "extra_team": _et,
+                "workers_enabled": _we,
+                "max_parallel": max(1, min(5, sum(
+                    1 for a in _ag if a.get("enabled", True)))),
                 "warnings": warns}
 
+    # 0.9.20 (HTQ 19676504): + agents / extra_team / workers_enabled.
     def agent_settings_set(self, level=None, level_opts=None, limits=None,
-                           prompts_yaml=None):
+                           prompts_yaml=None, agents=None, extra_team=None,
+                           workers_enabled=None):
         """0.6.1: (level, level_opts, limits, prompts_yaml) -> {ok, level_opts,
         warnings[], config_path}. Атомарная запись config.json (agent/engine)."""
         cfg = dict(self.svc.cfg or {})
@@ -1312,8 +1417,13 @@ class AgentApiMixin:
 
     def agent_queue_add(self, title, prompt, level="basic", level_opts=None,
                         priority=5, scheduled_at=None, max_cost_rub=None,
-                        max_minutes=None, role=None, logic=None):
-        """0.6.1: enqueue в Queue напрямую (п.5/п.7: планировщик)."""
+                        max_minutes=None, role=None, logic=None,
+                        min_agents=None):
+        """0.6.1: enqueue в Queue напрямую (п.5/п.7: планировщик).
+
+        0.9.20 (HTQ 19676504): min_agents (1..5) ВМЕСТО level — сколько
+        агентов минимум нужно на задачу. level остаётся для совместимости.
+        """
         q = self._q061()
         if q is None:
             return {"ok": False, "message": "очередь недоступна"}

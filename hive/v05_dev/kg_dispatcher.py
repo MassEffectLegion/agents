@@ -52,6 +52,42 @@ except Exception:  # ImportError и любые поломки модуля на�
 _FALLBACK_ALIASES = {"basic": "basic", "mid": "mid", "medium": "mid", "high": "high"}
 _FALLBACK_MAX = {"basic": 1, "mid": 2, "high": 3}   # 1-я компонента MODE_MAX
 
+# 0.9.20 (HTQ 19676504): мультиагентность — лимиты от СПИСКА АГЕНТОВ, не от level.
+_MIN_AGENTS_CHOICES = (1, 2, 3, 4, 5)
+_WORKERS_ENABLED_DEFAULT = False        # гейт воркеров (код НЕ удалён)
+
+
+def _workers_enabled_gate() -> bool:
+    """0.9.20: гейт воркеров. Дефолт False -> параллельные воркеры не спавним."""
+    if _kg_settings is not None:
+        try:
+            return bool(getattr(_kg_settings, "WORKERS_ENABLED_DEFAULT", False))
+        except Exception:  # noqa: BLE001
+            pass
+    return _WORKERS_ENABLED_DEFAULT
+
+
+def _min_agents_of(row) -> int:
+    """0.9.20: min_agents задачи = 1..5 (иначе 1). Никогда не бросает."""
+    try:
+        v = (row or {}).get("min_agents")
+        n = int(v)
+    except (TypeError, ValueError):
+        return 1
+    return n if n in _MIN_AGENTS_CHOICES else 1
+
+
+def _main_agents_count() -> int:
+    """0.9.20: число ВКЛЮЧЁННЫХ основных агентов (источник — agents[])."""
+    if _kg_settings is not None:
+        try:
+            fn = getattr(_kg_settings, "max_parallel_from_agents", None)
+            if callable(fn):
+                return max(1, int(fn(getattr(_kg_settings, "AGENTS", None) or [])))
+        except Exception:  # noqa: BLE001
+            pass
+    return 1
+
 # --- 0.6.1 (079a96cf): нормализация level_opts (толерантный импорт) -----------
 try:  # pragma: no cover
     import kg_level_opts as _klo
@@ -93,6 +129,15 @@ def max_parallel_for(level) -> int:
     НЕ число параллельных задач (спека Б.7, решение В.7 координатора).
     """
     lv = _norm_level(level)
+    # 0.9.20 (HTQ 19676504): max_parallel основных = count(agents where enabled),
+    # а НЕ компонента MODE_MAX уровня. level остаётся только fallback.
+    if _kg_settings is not None:
+        try:
+            fn = getattr(_kg_settings, "max_parallel_from_agents", None)
+            if callable(fn):
+                return max(1, int(fn(getattr(_kg_settings, "AGENTS", None) or [])))
+        except Exception:
+            pass
     if _kg_settings is not None:
         try:
             mm = getattr(_kg_settings, "MODE_MAX", None) or {}
@@ -440,9 +485,23 @@ class Dispatcher:
                       stop=threading.Event(), prompt=row.get("prompt") or "")
         with self._lock:
             self._active[run_id] = ctx
+        # 0.9.20 (HTQ 19676504): min_agents задачи + warning при деградации
+        # (min_agents > основных, а доп. команда выключена -> работаем основными).
+        _ma = _min_agents_of(row)
+        _mc = _main_agents_count()
+        _degraded = _ma > _mc
         self._journal(tid, "task_started",
                       {"run_id": run_id, "level": ctx.level,
-                       "attempt": row.get("attempt")})
+                       "attempt": row.get("attempt"),
+                       "min_agents": _ma, "main_agents": _mc,
+                       "degraded": _degraded})
+        if _degraded:
+            try:
+                self._journal(tid, "min_agents_degraded",
+                              {"min_agents": _ma, "main_agents": _mc,
+                               "hint": "доп. команда выключена — работаем основными"})
+            except Exception:  # noqa: BLE001
+                pass
         th = threading.Thread(target=self._run_task, args=(row, run_id),
                               name="kgdisp-task-%d" % tid, daemon=True)
         ctx.thread = th
@@ -621,6 +680,11 @@ class Dispatcher:
             # (вариант A роя). MERGE — после основного цикла (join ниже).
             if self.materialize_worker_jobs:
                 _wk = (opts.get("workers") or {}) if not legacy else {}
+                # 0.9.20 (HTQ 19676504): ГЕЙТ воркеров. workers_enabled=False
+                # (дефолт) -> параллельные воркеры НЕ спавним. Код воркеров
+                # НЕ удалён (откат = флаг True); reaper FIX-4 остаётся.
+                if not _workers_enabled_gate():
+                    _wk = {}
                 if bool(_wk.get("enabled")) and int(_wk.get("count") or 0) >= 2 \
                         and str(_wk.get("mode") or "").lower() == "parallel":
                     _w7_planned = max(0, int(_wk.get("count")) - 1)
@@ -1467,7 +1531,11 @@ def _s5b_spawn_extra(dsp, row, opts, result_tail):
         extra_cfg = opts.get("extra_team") if isinstance(opts, dict) else None
         # 0.9.19 FIX-5 (SPEC §5): extra_team гейтится allow_extra (raw из row)
         _ae_x = _s5b_bool(_s5b_opts_raw(None, (row or {}).get("level_opts")).get("allow_extra"))
-        if not (isinstance(extra_cfg, dict) and extra_cfg.get("enabled") and _ae_x):
+        # 0.9.20 (HTQ 19676504): доп. команда нужна, когда min_agents задачи
+        # БОЛЬШЕ числа основных агентов; иначе хватает peer-2-peer основных.
+        _need_extra = _min_agents_of(row) > _main_agents_count()
+        if not (isinstance(extra_cfg, dict) and extra_cfg.get("enabled")
+                and _ae_x and _need_extra):
             return None
         from hive_agent.store import extraagents_db_path, open_store_for_role  # W4D-096
         from kg_swarm_v3 import SwarmV3, subteam_spawn
